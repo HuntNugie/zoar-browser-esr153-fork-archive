@@ -1,21 +1,26 @@
-# Zoar Browser MCP Sidecar (`@zoar/mcp-server`) — M5-01
+# Zoar Browser MCP Sidecar (`@zoar/mcp-server`) — M5-02
 
-> **Status:** M5-01 Protocol Mock & Schema Compatibility (**read-only synthetic fixtures only**).
-> **Important:** No real Zoar Browser process, user profile, or IPC connection is attached in M5-01. `zoar_status` explicitly returns `"mode": "mock"`, `"browserConnected": false`, and `"realProfileAccessed": false`.
+> **Status:** M5-02 Authenticated Local IPC & Pairing (**connection-only scope**; real browsing metadata remains **DENIED** until M5-03).
+> **Modes:**
+> - **Mock mode (default, `ZOAR_MCP_MODE=mock`):** M5-01 synthetic fixtures only (`browserConnected: false`, `realProfileAccessed: false`).
+> - **IPC mode (`ZOAR_MCP_MODE=ipc`):** Connects over a local Unix domain socket to an explicitly enabled, isolated Zoar Browser instance after user approval in trusted browser chrome (`accessLevel: "connection-only"`, `metadataToolsEnabled: false`).
 
-## Purpose (M5-01)
+## Purpose (M5-01 + M5-02)
 
-This package proves local MCP client interoperability over `stdio` using the official MCP TypeScript SDK (`@modelcontextprotocol/server`), strict TypeScript, and Zod v4 input/output contracts before connecting to a live browser in M5-02/M5-03:
+This package connects local MCP `stdio` clients to Zoar Browser using the official MCP TypeScript SDK (`@modelcontextprotocol/server`), strict TypeScript, Zod v4 schemas, and a pluggable `ZoarGateway` interface:
 
 ```text
 External MCP Client
-  -> Stdio Transport (src/transport/stdio.ts, 256 KiB frame cap)
-  -> MCP Tool Registry (src/tools/register.ts, 5 read-only P0 tools)
+  -> Stdio Transport (src/transport/stdio.ts, 256 KiB pre-allocation cap)
+  -> MCP Tool Registry (src/tools/register.ts, 5 P0 tools)
   -> Strict Zod Validation & URL Sanitization (src/schemas/)
-  -> ZoarGateway Interface (src/gateway/interface.ts)   <-- reused in M5-02
-  -> MockZoarGateway (src/gateway/mock-gateway.ts)
-  -> Deterministic Synthetic Fixtures (src/gateway/fixtures.ts)
+  -> ZoarGateway Interface (src/gateway/interface.ts)
+       ├─ [mock] MockZoarGateway -> Deterministic Synthetic Fixtures (M5-01)
+       └─ [ipc]  IpcZoarGateway  -> ZoarIpcClient (Unix Domain Socket, 64 KiB cap)
+                                 -> Zoar Parent-Process ZoarMcpGateway (M5-02)
 ```
+
+For the full local IPC wire protocol, framing, authentication, and error contract, see [`IPC-CONTRACT.md`](./IPC-CONTRACT.md).
 
 ## Runtime & Pinned Dependencies
 
@@ -37,74 +42,55 @@ npm run test:integration
 npm test
 ```
 
-## Connecting MCP Inspector or a Compatible Local Stdio Client
-
-After `npm run build`, point any local MCP `stdio` client at the compiled entrypoint:
-
-- **Command:** `node`
-- **Args:** `["/absolute/path/to/zoar-browser/mcp-server/dist/src/index.js"]`
-
-Example MCP Inspector launch (optional external tool, if installed):
+## Running in Mock Mode (Default)
 
 ```bash
-npx @modelcontextprotocol/inspector node ./dist/src/index.js
+node /absolute/path/to/zoar-browser/mcp-server/dist/src/index.js
 ```
 
-Example local Codex MCP configuration snippet (isolated test config only; do not modify personal config without review):
+Mock mode preserves all M5-01 contracts: deterministic synthetic fixtures for `zoar_status`, `workspace_list`, `folder_list`, `tab_list`, and `tab_get`, with zero browser or profile access.
 
-```toml
-[mcp_servers.zoar_mock]
-command = "node"
-args = ["/absolute/path/to/zoar-browser/mcp-server/dist/src/index.js"]
+## Running in Authenticated Local IPC Mode (M5-02)
+
+1. Launch Zoar Browser in an **isolated disposable test profile**.
+2. Open `about:zoar-settings#general` in a non-private window and explicitly enable **Local MCP Bridge (Session Only)**.
+3. Locate the non-secret runtime descriptor `<profile>/zoar-mcp/endpoint.json` (contains `socketPath`, `instanceId`, `profileHash`, `ipcProtocolVersion` — **never** any credential).
+4. Start the sidecar with explicit IPC environment variables (never pass credentials via CLI arguments):
+
+```bash
+ZOAR_MCP_MODE=ipc \
+ZOAR_MCP_ENDPOINT=/path/to/isolated-profile/zoar-mcp/endpoint.json \
+ZOAR_MCP_CLIENT_LABEL="Local Test Client" \
+node /absolute/path/to/zoar-browser/mcp-server/dist/src/index.js
 ```
 
-**Stdout/Stderr Contract:** `stdout` emits strictly MCP JSON-RPC frames. Redacted diagnostic logs are emitted strictly to `stderr`.
+5. When the client invokes `zoar_status` for the first time, the sidecar submits a bounded pairing request over the Unix domain socket. Zoar Browser opens a native trusted-chrome dialog (**"Connect an agent."**) where the user explicitly clicks **Connect** or **Cancel**.
+6. On approval, the browser issues an ephemeral in-memory 256-bit credential over the local socket. On denial, timeout, disable, or browser shutdown, the sidecar fails closed and never silently falls back to mock fixtures.
 
-## P0 Read-Only Tool Contracts
+**Stdout/Stderr Contract:** `stdout` emits strictly MCP JSON-RPC frames. Redacted diagnostic logs (never containing credentials) are emitted strictly to `stderr`.
 
-All 5 tools enforce strict input schemas (`z.strictObject`), advertise JSON `outputSchema`, return `structuredContent` + JSON text content, and mark `readOnlyHint: true`, `destructiveHint: false`.
+## Tool Behavior: Mock Mode vs IPC Mode (M5-02)
 
-| Tool | Input | Output Summary |
+| Tool | Mock Mode (`ZOAR_MCP_MODE=mock`) | IPC Mode (`ZOAR_MCP_MODE=ipc`, M5-02) |
 |---|---|---|
-| `zoar_status` | `{}` | `{ ok: true, mode: "mock", browserConnected: false, realProfileAccessed: false, transport: "stdio", sidecarVersion, sdkVersion, readOnly: true, supportedCapabilities, notice }` |
-| `workspace_list` | `{ limit?: 1..50, cursor? }` | Paginated list of synthetic workspaces (`workspaceId`, `name`, `color`, `order`, `folderCount`, `tabCount`, `isDefault`, `synthetic: true`) |
-| `folder_list` | `{ workspaceId, parentFolderId?: string \| null, includeEmpty?: boolean, limit?: 1..100, cursor? }` | Paginated list of synthetic root, nested (`depth`, `parentFolderId`, `childFolderCount`), and empty (`isEmpty`) folders |
-| `tab_list` | `{ workspaceId?, folderId?: string \| null, pinned?: boolean, residency?: "active" \| "loaded" \| "unloaded", limit?: 1..50, cursor? }` | Paginated list of synthetic tabs with sanitized URLs/origins (credentials, query strings, fragments stripped; internal/unsafe schemes redacted) |
-| `tab_get` | `{ tabId }` | Single sanitized synthetic tab metadata DTO; returns structured `TARGET_STALE` error if unknown |
+| `zoar_status` | Synthetic status (`mode: "mock"`, `browserConnected: false`, `realProfileAccessed: false`) | Authenticated browser connection status (`mode: "ipc"`, `browserConnected: true` **only** after explicit pairing approval, `authenticated: true`, `accessLevel: "connection-only"`, `metadataToolsEnabled: false`, `transport: "stdio+unix-ipc"`) |
+| `workspace_list` | Synthetic workspaces | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
+| `folder_list` | Synthetic folders | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
+| `tab_list` | Synthetic tabs | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
+| `tab_get` | Synthetic tab DTO | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
 
-### Example `zoar_status` Response
+## Security Boundaries (M5-02)
 
-```json
-{
-  "ok": true,
-  "mode": "mock",
-  "browserConnected": false,
-  "realProfileAccessed": false,
-  "transport": "stdio",
-  "sidecarVersion": "0.1.0-m5-01",
-  "sdkVersion": "2.5.0",
-  "readOnly": true,
-  "supportedCapabilities": [
-    "zoar_status",
-    "workspace_list",
-    "folder_list",
-    "tab_list",
-    "tab_get"
-  ],
-  "notice": "Mock gateway active (M5-01). No real Zoar Browser process, profile, or IPC connection is attached."
-}
-```
-
-## Security Boundaries (M5-01)
-
-- **Zero real browser/profile access:** No filesystem reads of Firefox/Zoar profiles, no cookies, history, passwords, or private browsing state.
-- **Zero listeners or network endpoints:** No IPC socket, HTTP server, Marionette, or remote debugging enabled.
-- **Zero mutation or page automation:** No click, type, scroll, navigation, eval, or tab mutation tools exist.
-- **Bounded inputs & redaction:** Strict ID/cursor/limit caps, 256 KiB stdio buffer cap, 5 s per-request timeout, `AbortSignal` cancellation, and safe error responses without stack traces or secrets.
-- **Not auto-launched by Zoar:** Starting Zoar Browser does not spawn this sidecar.
+- **Default-off:** Zoar Browser starts with the local IPC bridge disabled (zero socket listener, zero `endpoint.json`, zero active credentials, zero auto-launched sidecar).
+- **Unix Domain Socket only (Linux PoC):** Socket lives in a private `0o700` non-symlink directory with `0o600` file permissions. Zero TCP/UDP/HTTP listeners, zero LAN exposure, zero remote debugging or Marionette.
+- **Explicit single-use user pairing:** Pairing requests expire in 60 seconds, are rate-limited, cannot be auto-approved by agents, fail closed on cancel/close/timeout/disconnect, and are refused in Private Browsing windows.
+- **Ephemeral memory-only credentials:** 256-bit CSPRNG credentials are stored only in process memory and bound to `(agentId, instanceId, profileHash, capabilities, issuedAt, expiresAt, revocationEpoch)`. Never persisted to `prefs.js`, `sessionstore`, `endpoint.json`, CLI args, URLs, logs, or MCP tool responses. Restarting Zoar requires fresh explicit enable + pairing.
+- **Pre-allocation bounded framing:** Both stdio (`256 KiB`) and IPC (`64 KiB`) enforce size limits before payload allocation and JSON parsing.
+- **Connection-only scope:** Zero access to real tabs, workspaces, folders, history, cookies, passwords, page DOM, screenshots, clicks, typing, or browser preferences.
+- **OS threat-model honesty:** Local Unix domain sockets with `0o700`/`0o600` permissions protect against remote/LAN/web-origin and other-OS-user attackers, but cannot provide absolute isolation against a malicious process already executing with the same OS user privileges.
 
 ## Scope Comparison: M5-01 vs M5-02 vs M5-03
 
-- **M5-01 (This milestone):** TypeScript `stdio` sidecar, pinned official MCP SDK, strict P0 tool schemas, `ZoarGateway` interface, and `MockZoarGateway` with deterministic synthetic fixtures. No real browser connection.
-- **M5-02 (HOLD — requires PO approval):** Authenticated local IPC transport and explicit chrome pairing between sidecar and isolated Zoar profile (disabled by default, zero listener when disabled, no credentials in CLI args/logs).
+- **M5-01 (Accepted):** TypeScript `stdio` sidecar, pinned official MCP SDK, strict P0 tool schemas, `ZoarGateway` interface, and `MockZoarGateway`.
+- **M5-02 (This milestone):** Authenticated local Unix-socket IPC, explicit native-chrome pairing dialog, ephemeral credentials, revocation, and connection-only `zoar_status`. All 4 metadata tools remain denied in IPC mode.
 - **M5-03 (HOLD — requires PO approval):** Parent-process Zoar Permission Gateway wiring live scoped read-only P0 metadata DTOs (still denying private browsing, writes, and page content, preserving zero passive pending-tab loads).

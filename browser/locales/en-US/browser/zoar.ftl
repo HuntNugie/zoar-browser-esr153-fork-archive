@@ -393,3 +393,27 @@ zoar-focus-recovery-defaults-desc = Re-enable default Zoar navigation surfaces (
 zoar-focus-recovery-defaults-btn = Re-enable defaults
 zoar-focus-recovery-shortcuts-desc = Restore Command Center, Dynamic Dock, and Radial Tab Switcher shortcuts to defaults.
 zoar-focus-recovery-theme-desc = Switch browser appearance back to Firefox’s default System theme.
+
+# M5-02 Minimal Native Pairing Dialog & Local MCP Bridge (Connection Only)
+zoar-mcp-pairing-title = Connect an agent.
+zoar-mcp-pairing-client-label = Requested client (claimed)
+zoar-mcp-pairing-access-label = Access
+zoar-mcp-pairing-access-value = Connection only
+zoar-mcp-pairing-env-label = Environment
+zoar-mcp-pairing-env-value = Isolated test profile
+zoar-mcp-pairing-explain = This agent cannot access your tabs, website content, or browsing history.
+zoar-mcp-pairing-cancel = Cancel
+zoar-mcp-pairing-connect = Connect
+
+zoar-mcp-bridge-heading = Local MCP Bridge (Test Preview)
+zoar-mcp-bridge-enable-label = Enable local MCP IPC (session only)
+zoar-mcp-bridge-enable-desc = Starts a local Unix domain socket listener for explicit agent pairing. Disabled by default and never reconnects after restart. Connection only — no tab or page access.
+zoar-mcp-bridge-status-disabled = Disabled — no local IPC listener active.
+zoar-mcp-bridge-status-listening = Listening locally (no agent connected).
+zoar-mcp-bridge-status-pending = Awaiting pairing confirmation in browser chrome.
+zoar-mcp-bridge-status-connected = Connected ({ $count } agent — Connection only).
+zoar-mcp-bridge-private-blocked = Unavailable in Private Browsing windows.
+zoar-mcp-bridge-disconnect = Disconnect
+zoar-mcp-bridge-revoke-all = Revoke all
+zoar-mcp-bridge-agent-scope = Connection only
+

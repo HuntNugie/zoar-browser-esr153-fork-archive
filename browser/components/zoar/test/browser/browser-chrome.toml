@@ -11,6 +11,8 @@ prefs = ["zoar.enabled=true"]
 
 ["browser_zoar_focus_settings.js"]
 
+["browser_zoar_mcp_pairing.js"]
+
 ["browser_zoar_settings.js"]
 
 ["browser_zoar_spatial_layout.js"]

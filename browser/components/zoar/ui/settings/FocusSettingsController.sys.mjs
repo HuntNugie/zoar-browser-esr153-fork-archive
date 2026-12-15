@@ -41,6 +41,7 @@ import {
   parseFocusSettingsHash,
   searchFocusSettings,
 } from "moz-src:///browser/components/zoar/ui/settings/FocusSettingsSearch.sys.mjs";
+import { ZoarMcpGateway } from "moz-src:///browser/components/zoar/mcp/ZoarMcpGateway.sys.mjs";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
 
@@ -858,7 +859,10 @@ export class FocusSettingsController {
     view.append(rows, restartNotice, generalNotice);
 
     const topWin = this.#topChromeWindow();
-    if (topWin && PrivateBrowsingUtils.isWindowPrivate(topWin)) {
+    const isPrivate = Boolean(
+      topWin && PrivateBrowsingUtils.isWindowPrivate(topWin)
+    );
+    if (isPrivate) {
       const pbmNotice = el(
         doc,
         "p",
@@ -869,10 +873,79 @@ export class FocusSettingsController {
       view.append(pbmNotice);
     }
 
+    // Minimal trusted control for M5-02 Local MCP IPC (session-only, default off).
+    const { signal } = this.#viewLifetime;
+    const mcpHeading = el(
+      doc,
+      "h2",
+      "zf-subheading",
+      "zoar-mcp-bridge-heading"
+    );
+    const mcpRows = el(doc, "div", "zf-rows");
+    const mcpEnable = this.#makeSwitchRow({
+      id: "zoar-focus-mcp-enabled",
+      labelId: "zoar-mcp-bridge-enable-label",
+      descId: "zoar-mcp-bridge-enable-desc",
+      onChange: async checked => {
+        if (isPrivate) {
+          this.#syncCurrentView();
+          return;
+        }
+        if (checked) {
+          const res = await ZoarMcpGateway.enable();
+          if (!res.ok) {
+            this.#showNotice(
+              this.#refs.generalNotice,
+              "zoar-settings-err-locked",
+              "error"
+            );
+          }
+        } else {
+          ZoarMcpGateway.disable("user_disabled");
+        }
+        this.#syncCurrentView();
+      },
+    });
+    mcpRows.append(mcpEnable.row);
+
+    const mcpAgentsBox = el(doc, "div", "zf-mcp-agents");
+    mcpAgentsBox.id = "zoar-focus-mcp-agents";
+    mcpAgentsBox.hidden = true;
+
+    const mcpRevokeRow = el(doc, "div", "zf-mcp-actions");
+    mcpRevokeRow.hidden = true;
+    const revokeAllBtn = el(
+      doc,
+      "button",
+      "zf-btn",
+      "zoar-mcp-bridge-revoke-all"
+    );
+    revokeAllBtn.type = "button";
+    revokeAllBtn.id = "zoar-focus-mcp-revoke-all";
+    revokeAllBtn.addEventListener(
+      "click",
+      () => {
+        ZoarMcpGateway.revokeAll();
+        this.#syncCurrentView();
+      },
+      { signal }
+    );
+    mcpRevokeRow.append(revokeAllBtn);
+
+    view.append(mcpHeading, mcpRows, mcpAgentsBox, mcpRevokeRow);
+
+    const unsubMcp = ZoarMcpGateway.subscribe(() => this.#syncCurrentView());
+    signal.addEventListener("abort", unsubMcp, { once: true });
+
     this.#refs.enabledInput = master.input;
     this.#refs.enabledNote = master.note;
     this.#refs.restartNotice = restartNotice;
     this.#refs.generalNotice = generalNotice;
+    this.#refs.isPrivateWindow = isPrivate;
+    this.#refs.mcpEnableInput = mcpEnable.input;
+    this.#refs.mcpEnableNote = mcpEnable.note;
+    this.#refs.mcpAgentsBox = mcpAgentsBox;
+    this.#refs.mcpRevokeRow = mcpRevokeRow;
   }
 
   // --- 2. APPEARANCE ---
@@ -1605,6 +1678,80 @@ export class FocusSettingsController {
           : "zoar-settings-runtime-inactive"
       );
       this.#refs.restartNotice.hidden = !master.restartRequired;
+
+      if (this.#refs.mcpEnableInput) {
+        const mcpState = ZoarMcpGateway.getUiState();
+        const isPrivate = Boolean(this.#refs.isPrivateWindow);
+        this.#refs.mcpEnableInput.checked = !isPrivate && mcpState.enabled;
+        this.#refs.mcpEnableInput.disabled = isPrivate;
+        this.#refs.mcpEnableNote.hidden = false;
+
+        if (isPrivate) {
+          doc.l10n.setAttributes(
+            this.#refs.mcpEnableNote,
+            "zoar-mcp-bridge-private-blocked"
+          );
+        } else if (!mcpState.enabled) {
+          doc.l10n.setAttributes(
+            this.#refs.mcpEnableNote,
+            "zoar-mcp-bridge-status-disabled"
+          );
+        } else if (mcpState.pendingPairings.length > 0) {
+          doc.l10n.setAttributes(
+            this.#refs.mcpEnableNote,
+            "zoar-mcp-bridge-status-pending"
+          );
+        } else if (mcpState.connectedAgents.length > 0) {
+          doc.l10n.setAttributes(
+            this.#refs.mcpEnableNote,
+            "zoar-mcp-bridge-status-connected",
+            { count: mcpState.connectedAgents.length }
+          );
+        } else {
+          doc.l10n.setAttributes(
+            this.#refs.mcpEnableNote,
+            "zoar-mcp-bridge-status-listening"
+          );
+        }
+
+        const agentsBox = this.#refs.mcpAgentsBox;
+        agentsBox.textContent = "";
+        if (!isPrivate && mcpState.connectedAgents.length > 0) {
+          agentsBox.hidden = false;
+          this.#refs.mcpRevokeRow.hidden = false;
+          for (const agent of mcpState.connectedAgents) {
+            const row = el(doc, "div", "zf-mcp-agent-row");
+            row.dataset.agentId = agent.agentId;
+            const info = el(doc, "div", "zf-row-copy");
+            const nameEl = el(doc, "span", "zf-row-label");
+            nameEl.textContent = agent.claimedLabel;
+            const scopeEl = el(
+              doc,
+              "span",
+              "zf-row-desc",
+              "zoar-mcp-bridge-agent-scope"
+            );
+            info.append(nameEl, scopeEl);
+            const discBtn = el(
+              doc,
+              "button",
+              "zf-btn",
+              "zoar-mcp-bridge-disconnect"
+            );
+            discBtn.type = "button";
+            discBtn.dataset.disconnectAgent = agent.agentId;
+            discBtn.addEventListener("click", () => {
+              ZoarMcpGateway.disconnectAgent(agent.agentId);
+              this.#syncCurrentView();
+            });
+            row.append(info, discBtn);
+            agentsBox.append(row);
+          }
+        } else {
+          agentsBox.hidden = true;
+          this.#refs.mcpRevokeRow.hidden = true;
+        }
+      }
     }
 
     if (this.#route.category === "appearance" && this.#refs.themeCards) {

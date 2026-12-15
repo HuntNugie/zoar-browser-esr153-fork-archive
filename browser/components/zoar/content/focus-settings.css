@@ -987,7 +987,36 @@ body {
   }
 }
 
+/* M5-02 Local MCP Bridge minimal session controls */
+.zf-mcp-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zf-mcp-agents[hidden],
+.zf-mcp-actions[hidden] {
+  display: none;
+}
+
+.zf-mcp-agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--zf-border);
+  background-color: var(--zf-surface);
+}
+
+.zf-mcp-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
 /* Accessibility Media Queries */
+
 @media (prefers-reduced-motion: reduce) {
   html#zoar-focus-settings-doc {
     --zf-motion: 0ms;
@@ -1014,7 +1043,8 @@ body {
   .zf-switcher-menu,
   .zf-notice,
   .zf-search-input,
-  .zf-shortcut-editor {
+  .zf-shortcut-editor,
+  .zf-mcp-agent-row {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;

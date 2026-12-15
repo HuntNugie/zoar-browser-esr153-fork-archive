@@ -12,6 +12,7 @@ import {
 
 export interface ZoarMcpServerOptions {
   readonly gateway?: ZoarGateway;
+  readonly mode?: "mock" | "ipc";
   readonly requestTimeoutMs?: number;
 }
 
@@ -24,10 +25,12 @@ export interface ZoarMcpServerInstance {
 export function createZoarMcpServer(
   options: ZoarMcpServerOptions = {}
 ): ZoarMcpServerInstance {
+  const mode = options.mode ?? "mock";
   const gateway = options.gateway ?? new MockZoarGateway();
   const server = new McpServer(
     {
-      name: "zoar-browser-mcp-mock",
+      name:
+        mode === "ipc" ? "zoar-browser-mcp-ipc" : "zoar-browser-mcp-mock",
       version: SIDECAR_VERSION,
     },
     {
@@ -35,7 +38,9 @@ export function createZoarMcpServer(
         tools: {},
       },
       instructions:
-        "Zoar Browser M5-01 mock MCP sidecar (read-only synthetic fixtures). No real browser profile or IPC connection is attached.",
+        mode === "ipc"
+          ? "Zoar Browser M5-02 authenticated local IPC sidecar (connection-only scope; browsing metadata tools are denied until M5-03)."
+          : "Zoar Browser M5-01 mock MCP sidecar (read-only synthetic fixtures). No real browser profile or IPC connection is attached.",
     }
   );
 

@@ -43,15 +43,23 @@ export type ZoarStatusInput = z.infer<typeof ZoarStatusInputSchema>;
 
 export const ZoarStatusOutputSchema = z.object({
   ok: z.literal(true),
-  mode: z.literal("mock"),
-  browserConnected: z.literal(false),
+  mode: z.enum(["mock", "ipc"]),
+  browserConnected: z.boolean(),
   realProfileAccessed: z.literal(false),
-  transport: z.literal("stdio"),
+  transport: z.enum(["stdio", "stdio+unix-ipc"]),
   sidecarVersion: z.string(),
   sdkVersion: z.string(),
   readOnly: z.literal(true),
   supportedCapabilities: z.array(z.string()),
   notice: z.string(),
+  authenticated: z.boolean().optional(),
+  metadataToolsEnabled: z.literal(false).optional(),
+  accessLevel: z.literal("connection-only").optional(),
+  agentId: z.string().optional(),
+  claimedLabel: z.string().optional(),
+  instanceId: z.string().optional(),
+  expiresAt: z.number().optional(),
+  revocationEpoch: z.number().int().positive().optional(),
 });
 export type ZoarStatusOutput = z.infer<typeof ZoarStatusOutputSchema>;
 

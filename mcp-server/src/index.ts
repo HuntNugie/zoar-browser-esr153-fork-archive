@@ -9,12 +9,58 @@
  *   leaked listeners or orphan handles.
  */
 
+import { IpcZoarGateway } from "./gateway/ipc-gateway.js";
 import { logDiagnostic } from "./logging.js";
 import { createZoarMcpServer } from "./server.js";
 import { createStdioTransport } from "./transport/stdio.js";
 
+function resolveServerConfig() {
+  const rawMode = (process.env.ZOAR_MCP_MODE || "mock").trim().toLowerCase();
+  if (rawMode === "ipc") {
+    const endpointPath = process.env.ZOAR_MCP_ENDPOINT?.trim() || undefined;
+    const socketPath = process.env.ZOAR_MCP_SOCKET?.trim() || undefined;
+    const clientLabel =
+      process.env.ZOAR_MCP_CLIENT_LABEL?.trim() || "Zoar MCP Local Client";
+    const autoPairOnce = process.env.ZOAR_MCP_AUTO_PAIR !== "0";
+    const ipcOpts: {
+      endpointPath?: string;
+      socketPath?: string;
+      clientLabel: string;
+      autoPairOnce: boolean;
+    } = { clientLabel, autoPairOnce };
+    if (endpointPath) {
+      ipcOpts.endpointPath = endpointPath;
+    }
+    if (socketPath) {
+      ipcOpts.socketPath = socketPath;
+    }
+    return {
+      mode: "ipc" as const,
+      gateway: new IpcZoarGateway(ipcOpts),
+      requestTimeoutMs: 65_000,
+    };
+  }
+  return {
+    mode: "mock" as const,
+    gateway: undefined,
+    requestTimeoutMs: 5_000,
+  };
+}
+
 async function main(): Promise<void> {
-  const instance = createZoarMcpServer();
+  const cfg = resolveServerConfig();
+  const serverOpts: {
+    mode: "mock" | "ipc";
+    requestTimeoutMs: number;
+    gateway?: IpcZoarGateway;
+  } = {
+    mode: cfg.mode,
+    requestTimeoutMs: cfg.requestTimeoutMs,
+  };
+  if (cfg.gateway) {
+    serverOpts.gateway = cfg.gateway;
+  }
+  const instance = createZoarMcpServer(serverOpts);
   const transport = createStdioTransport();
 
   let shuttingDown = false;
@@ -66,8 +112,8 @@ async function main(): Promise<void> {
 
   await instance.server.connect(transport);
   logDiagnostic("info", "sidecar_ready", {
-    mode: "mock",
-    transport: "stdio",
+    mode: cfg.mode,
+    transport: cfg.mode === "ipc" ? "stdio+unix-ipc" : "stdio",
     browserConnected: false,
   });
 }

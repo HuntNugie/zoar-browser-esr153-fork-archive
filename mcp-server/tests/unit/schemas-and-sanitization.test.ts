@@ -189,25 +189,33 @@ test("static security boundary: sidecar src/ has zero profile/network/shell/stdo
   walk(srcRoot);
   assert.ok(files.length >= 8, "Expected TypeScript source files in src/");
 
-  const forbiddenPatterns: ReadonlyArray<readonly [string, RegExp]> = [
-    ["filesystem access", /from\s+["'](?:node:)?fs(?:\/promises)?["']/],
-    ["TCP/IPC socket", /from\s+["'](?:node:)?net["']/],
-    ["HTTP server/client", /from\s+["'](?:node:)?https?["']/],
-    ["UDP socket", /from\s+["'](?:node:)?dgram["']/],
-    ["child_process shell", /from\s+["'](?:node:)?child_process["']/],
-    ["console.log to stdout", /\bconsole\.log\s*\(/],
-    ["direct stdout.write", /\bprocess\.stdout\.write\s*\(/],
-    ["dynamic eval", /\beval\s*\(/],
-    ["Function constructor", /\bnew\s+Function\s*\(/],
+  const forbiddenPatterns: ReadonlyArray<
+    readonly [string, RegExp, readonly string[]]
+  > = [
+    ["filesystem access", /from\s+["'](?:node:)?fs(?:\/promises)?["']/, ["client/endpoint.ts"]],
+    ["filesystem writes", /\b(?:writeFile|appendFile|rmSync|unlinkSync)\b/, []],
+    ["TCP/IPC socket", /from\s+["'](?:node:)?net["']/, ["client/ipc-client.ts"]],
+    ["listening socket", /\.(?:listen|createServer)\s*\(/, []],
+    ["HTTP server/client", /from\s+["'](?:node:)?https?["']/, []],
+    ["UDP socket", /from\s+["'](?:node:)?dgram["']/, []],
+    ["child_process shell", /from\s+["'](?:node:)?child_process["']/, []],
+    ["console.log to stdout", /\bconsole\.log\s*\(/, []],
+    ["direct stdout.write", /\bprocess\.stdout\.write\s*\(/, []],
+    ["dynamic eval", /\beval\s*\(/, []],
+    ["Function constructor", /\bnew\s+Function\s*\(/, []],
   ];
 
   for (const file of files) {
+    const rel = path.relative(srcRoot, file).replaceAll("\\", "/");
     const content = fs.readFileSync(file, "utf8");
-    for (const [label, regex] of forbiddenPatterns) {
+    for (const [label, regex, allowlist] of forbiddenPatterns) {
+      if (allowlist.includes(rel)) {
+        continue;
+      }
       assert.equal(
         regex.test(content),
         false,
-        `Security boundary violation (${label}) detected in ${path.relative(srcRoot, file)}`
+        `Security boundary violation (${label}) detected in ${rel}`
       );
     }
   }
