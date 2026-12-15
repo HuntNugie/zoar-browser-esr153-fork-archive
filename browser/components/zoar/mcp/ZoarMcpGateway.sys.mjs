@@ -3,21 +3,26 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /**
- * Parent-process Zoar MCP Gateway singleton (M5-02 — Authenticated Local IPC & Pairing).
+ * Parent-process Zoar MCP Gateway singleton (M5-02 + SEC-B1..B5 Hardening).
  *
  * Security & product invariants:
  * - Default-off at every startup: zero IPC listener, zero background sidecar,
  *   zero pairing sessions, zero active credentials until explicitly enabled by
- *   the user in trusted chrome.
- * - Connection-only scope: only `pair.request`, `connection.status`,
- *   `connection.ping`, and `connection.disconnect` are permitted. All browsing
- *   metadata operations are explicitly rejected with PERMISSION_DENIED until M5-03.
- * - Never persists credentials or silent reconnect state across restarts.
- * - Private browsing windows are never accepted as a pairing context.
- * - Revalidates authorization immediately before releasing any response.
+ *   the user in trusted chrome on a verified isolated test profile.
+ * - SEC-B1: Fail-closed profile eligibility enforced in parent process (latched
+ *   Zoar master switch active, non-private context, explicitly provisioned
+ *   isolated test profile with bound 0o600 marker, non-default profile).
+ * - SEC-B2 / SEC-B5: User-initiated bounded 60s pairing window (default CLOSED),
+ *   strict MAX_PENDING_PAIRINGS = 1, bound strictly to the originating non-private
+ *   browser window and pairing generation (zero unsolicited dialogs, zero 2nd-dialog
+ *   DOM overwrite, zero fallback to background windows when a private window is active).
+ * - SEC-B3 / SEC-B4: Safe POSIX ownership/mode/confinement/symlink checks and
+ *   liveness-verified startup cleanup of dead SIGKILL crash artifacts.
+ * - Connection-only scope: M5-03 browsing metadata remains strictly PERMISSION_DENIED.
  */
 
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { ZoarFeatureFlags } from "moz-src:///browser/components/zoar/ZoarFeatureFlags.sys.mjs";
 import {
   IPC_PROTOCOL_VERSION,
   validateIpcRequest,
@@ -29,7 +34,11 @@ import {
 } from "moz-src:///browser/components/zoar/mcp/CredentialService.sys.mjs";
 import { PairingService } from "moz-src:///browser/components/zoar/mcp/PairingService.sys.mjs";
 import { ConnectionRegistry } from "moz-src:///browser/components/zoar/mcp/ConnectionRegistry.sys.mjs";
-import { UnixSocketTransport } from "moz-src:///browser/components/zoar/mcp/LocalTransport.sys.mjs";
+import {
+  UnixSocketTransport,
+  cleanupStaleRuntimeFiles,
+} from "moz-src:///browser/components/zoar/mcp/LocalTransport.sys.mjs";
+import { evaluateMcpProfileEligibility } from "moz-src:///browser/components/zoar/mcp/ProfileEligibility.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -41,29 +50,15 @@ ChromeUtils.defineESModuleGetters(lazy, {
 const REQUEST_PROCESSING_TIMEOUT_MS = 5_000;
 const SHUTDOWN_TOPICS = ["profile-before-change", "xpcom-shutdown"];
 
-function findTrustedNonPrivateWindow() {
+function isForegroundWindowPrivate() {
   try {
     const top = Services.wm.getMostRecentBrowserWindow();
-    if (
-      top &&
-      !top.closed &&
-      !lazy.PrivateBrowsingUtils.isWindowPrivate(top)
-    ) {
-      return top;
-    }
-    for (const win of Services.wm.getEnumerator("navigator:browser")) {
-      if (
-        win &&
-        !win.closed &&
-        !lazy.PrivateBrowsingUtils.isWindowPrivate(win)
-      ) {
-        return win;
-      }
-    }
+    return Boolean(
+      top && !top.closed && lazy.PrivateBrowsingUtils.isWindowPrivate(top)
+    );
   } catch {
-    // Headless xpcshell has no browser windows.
+    return false;
   }
-  return null;
 }
 
 function safeProfileDir() {
@@ -78,6 +73,9 @@ export class ZoarMcpGatewayController {
   #instanceId;
   #profileHash;
   #profileDir;
+  #featureFlags;
+  #prefs;
+  #eligibilityEvaluator;
   #credentialService;
   #pairingService;
   #connectionRegistry;
@@ -85,19 +83,31 @@ export class ZoarMcpGatewayController {
   #enabled = false;
   #shuttingDown = false;
   #observersRegistered = false;
+  #startupCleaned = false;
   #listeners = new Set();
   #activeDialogs = new Map();
   #pairingPrompter;
   #transportFactory;
 
+  // SEC-B2 / SEC-B5: Originating non-private window binding for active pairing window.
+  #pairingOriginWindowRef = null;
+  #pairingOriginCleanup = null;
+
   constructor({
     profileDir = null,
+    featureFlags = ZoarFeatureFlags,
+    prefs = Services.prefs,
+    eligibilityEvaluator = evaluateMcpProfileEligibility,
     credentialTtlMs = undefined,
     pairingTtlMs = undefined,
+    pairingWindowTtlMs = undefined,
     pairingPrompter = null,
     transportFactory = null,
   } = {}) {
     this.#profileDir = profileDir ?? safeProfileDir();
+    this.#featureFlags = featureFlags;
+    this.#prefs = prefs;
+    this.#eligibilityEvaluator = eligibilityEvaluator;
     this.#instanceId = `zoar-inst-${randomHex(8)}`;
     this.#profileHash = sha256Hex(
       `${this.#profileDir || "ephemeral"}:${this.#instanceId}`
@@ -111,7 +121,13 @@ export class ZoarMcpGatewayController {
     this.#pairingService = new PairingService({
       credentialService: this.#credentialService,
       ttlMs: pairingTtlMs,
-      onStateChange: () => this.#emitChange(),
+      windowTtlMs: pairingWindowTtlMs,
+      onStateChange: () => {
+        if (!this.#pairingService.getWindowState().open) {
+          this.#detachPairingWindowWatchers();
+        }
+        this.#emitChange();
+      },
     });
     this.#connectionRegistry = new ConnectionRegistry();
     this.#pairingPrompter = pairingPrompter;
@@ -142,15 +158,50 @@ export class ZoarMcpGatewayController {
     return this.#connectionRegistry;
   }
 
+  #resolveProfileDir() {
+    if (!this.#profileDir) {
+      this.#profileDir = safeProfileDir();
+    }
+    return this.#profileDir;
+  }
+
+  /**
+   * SEC-B1: Evaluates fail-closed profile & master-switch eligibility in parent process.
+   */
+  checkEligibility(window = null) {
+    return this.#eligibilityEvaluator({
+      profileDir: this.#resolveProfileDir(),
+      featureFlags: this.#featureFlags,
+      prefs: this.#prefs,
+      window,
+    });
+  }
+
+  /**
+   * SEC-B4: Runs liveness-verified crash artifact cleanup once on browser startup.
+   * Always keeps bridge default-off and never recovers credentials.
+   */
+  async cleanupStaleOnStartup() {
+    if (this.#startupCleaned || this.#enabled || this.#shuttingDown) {
+      return { checked: false, skippedReason: "already_cleaned_or_active" };
+    }
+    this.#startupCleaned = true;
+    const dir = this.#resolveProfileDir();
+    return await cleanupStaleRuntimeFiles(dir);
+  }
+
   /**
    * Returns safe, secret-free UI state for trusted chrome controls.
    */
-  getUiState() {
+  getUiState(window = null) {
+    const eligibility = this.checkEligibility(window);
     const grants = this.#credentialService.listActiveGrants();
     const pending = this.#pairingService.listPending();
+    const pairingWindow = this.#pairingService.getWindowState();
     const desc = this.#transport?.getDescriptor() ?? null;
     return Object.freeze({
       enabled: this.#enabled,
+      eligibility,
       mode: "connection-only",
       transport: desc?.transport ?? null,
       socketPath: desc?.socketPath ?? null,
@@ -158,6 +209,7 @@ export class ZoarMcpGatewayController {
       instanceId: this.#instanceId,
       revocationEpoch: this.#credentialService.revocationEpoch,
       activeConnectionCount: this.#connectionRegistry.activeCount,
+      pairingWindow,
       connectedAgents: Object.freeze(
         grants.map(g =>
           Object.freeze({
@@ -173,6 +225,7 @@ export class ZoarMcpGatewayController {
         pending.map(p =>
           Object.freeze({
             pairingId: p.pairingId,
+            generation: p.generation,
             claimedLabel: p.claimedLabel,
             expiresAt: p.expiresAt,
           })
@@ -192,12 +245,12 @@ export class ZoarMcpGatewayController {
   }
 
   #emitChange() {
-    const state = this.getUiState();
-    for (const listener of [...this.#listeners]) {
+    const snapshot = this.getUiState();
+    for (const fn of [...this.#listeners]) {
       try {
-        listener(state);
+        fn(snapshot);
       } catch {
-        // Keep other observers healthy.
+        // Isolate subscriber errors.
       }
     }
   }
@@ -206,24 +259,28 @@ export class ZoarMcpGatewayController {
     if (this.#observersRegistered) {
       return;
     }
-    this.#observersRegistered = true;
     for (const topic of SHUTDOWN_TOPICS) {
-      Services.obs.addObserver(this, topic);
+      try {
+        Services.obs.addObserver(this, topic);
+      } catch {
+        // Ignore if unavailable.
+      }
     }
+    this.#observersRegistered = true;
   }
 
   #unregisterShutdownObservers() {
     if (!this.#observersRegistered) {
       return;
     }
-    this.#observersRegistered = false;
     for (const topic of SHUTDOWN_TOPICS) {
       try {
         Services.obs.removeObserver(this, topic);
       } catch {
-        // Ignore already removed.
+        // Ignore if already removed.
       }
     }
+    this.#observersRegistered = false;
   }
 
   observe(_subject, topic) {
@@ -233,11 +290,155 @@ export class ZoarMcpGatewayController {
     }
   }
 
+  #detachPairingWindowWatchers() {
+    if (this.#pairingOriginCleanup) {
+      const cleanup = this.#pairingOriginCleanup;
+      this.#pairingOriginCleanup = null;
+      try {
+        cleanup();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    this.#pairingOriginWindowRef = null;
+  }
+
   /**
-   * Explicitly enables the local IPC listener in this isolated session.
-   * Must ONLY be called from trusted native browser chrome (never web/agent).
+   * SEC-B2 / SEC-B5: Explicitly opens a bounded 60-second pairing window
+   * initiated by the user inside a trusted non-private browser window.
    */
-  async enable() {
+  openPairingWindow(originWindow = null, { durationMs = undefined } = {}) {
+    if (this.#shuttingDown || !this.#enabled) {
+      return {
+        ok: false,
+        code: "BRIDGE_DISABLED",
+        message: "Enable local MCP IPC before starting agent pairing.",
+      };
+    }
+
+    const eligibility = this.checkEligibility(originWindow);
+    if (!eligibility.eligible) {
+      return {
+        ok: false,
+        code: eligibility.code,
+        reason: eligibility.reason,
+        message: eligibility.message,
+      };
+    }
+
+    // Production chrome path requires an explicit live non-private originating window.
+    if (!this.#pairingPrompter) {
+      if (
+        !originWindow ||
+        originWindow.closed ||
+        lazy.PrivateBrowsingUtils.isWindowPrivate(originWindow) ||
+        isForegroundWindowPrivate()
+      ) {
+        return {
+          ok: false,
+          code: "PERMISSION_DENIED",
+          message:
+            "Agent pairing must be started from an active non-private Zoar window.",
+        };
+      }
+    }
+
+    this.closePairingWindow("CANCELLED", "Starting a fresh pairing window.");
+
+    let contextId = "test-prompter";
+    if (originWindow && !originWindow.closed) {
+      contextId = `win-${randomHex(6)}`;
+      this.#pairingOriginWindowRef = new WeakRef(originWindow);
+
+      const onWindowGone = () => {
+        this.closePairingWindow(
+          "CANCELLED",
+          "Originating browser window was closed."
+        );
+      };
+      const checkPrivateTakeover = () => {
+        if (originWindow.closed || isForegroundWindowPrivate()) {
+          this.closePairingWindow(
+            "PERMISSION_DENIED",
+            "Pairing window closed because a Private Browsing window became active."
+          );
+        }
+      };
+      const windowObserver = {
+        observe: (subject, topic) => {
+          if (topic === "domwindowopened") {
+            const openedWin = subject;
+            try {
+              openedWin.addEventListener(
+                "load",
+                () => checkPrivateTakeover(),
+                { once: true }
+              );
+            } catch {
+              // Ignore non-DOM subjects.
+            }
+            checkPrivateTakeover();
+          } else if (topic === "browser-delayed-startup-finished") {
+            checkPrivateTakeover();
+          }
+        },
+      };
+
+      originWindow.addEventListener("unload", onWindowGone, { once: true });
+      originWindow.addEventListener("deactivate", checkPrivateTakeover);
+      try {
+        Services.obs.addObserver(windowObserver, "domwindowopened");
+        Services.obs.addObserver(
+          windowObserver,
+          "browser-delayed-startup-finished"
+        );
+      } catch {
+        // Ignore if obs unavailable in xpcshell.
+      }
+
+      this.#pairingOriginCleanup = () => {
+        try {
+          originWindow.removeEventListener("unload", onWindowGone);
+          originWindow.removeEventListener("deactivate", checkPrivateTakeover);
+        } catch {
+          // Window may already be gone.
+        }
+        try {
+          Services.obs.removeObserver(windowObserver, "domwindowopened");
+          Services.obs.removeObserver(
+            windowObserver,
+            "browser-delayed-startup-finished"
+          );
+        } catch {
+          // Ignore.
+        }
+      };
+    }
+
+    const opened = this.#pairingService.openPairingWindow({
+      durationMs,
+      contextId,
+    });
+    this.#emitChange();
+    return opened;
+  }
+
+  closePairingWindow(
+    code = "USER_DENIED",
+    message = "Pairing window was closed."
+  ) {
+    this.#closeAllDialogs();
+    this.#detachPairingWindowWatchers();
+    this.#pairingService.closePairingWindow(code, message);
+    this.#emitChange();
+  }
+
+  /**
+   * Explicitly enables the local IPC listener in a verified isolated test profile.
+   * Must ONLY be called from trusted native browser chrome (never web/agent).
+   * Starts with pairing window strictly CLOSED (SEC-B2).
+   */
+  async enable({ window = null } = {}) {
     if (this.#shuttingDown) {
       return {
         ok: false,
@@ -245,6 +446,18 @@ export class ZoarMcpGatewayController {
         message: "Browser is shutting down.",
       };
     }
+
+    // SEC-B1: Enforce fail-closed profile & master-switch eligibility BEFORE creating listener.
+    const eligibility = this.checkEligibility(window);
+    if (!eligibility.eligible) {
+      return {
+        ok: false,
+        code: eligibility.code,
+        reason: eligibility.reason,
+        message: eligibility.message,
+      };
+    }
+
     if (this.#enabled && this.#transport?.running) {
       return {
         ok: true,
@@ -256,13 +469,11 @@ export class ZoarMcpGatewayController {
       this.#transportFactory ??
       (opts => new UnixSocketTransport(opts));
 
-    if (!this.#profileDir) {
-      this.#profileDir = safeProfileDir();
-    }
+    const profileDir = this.#resolveProfileDir();
     this.#transport = factory({
       instanceId: this.#instanceId,
       profileHash: this.#profileHash,
-      profileDir: this.#profileDir,
+      profileDir,
       onAccept: conn =>
         this.#connectionRegistry.register(conn.connectionId, () =>
           conn.close()
@@ -296,14 +507,15 @@ export class ZoarMcpGatewayController {
   }
 
   /**
-   * Immediately stops the local IPC listener, cancels pending pairings/requests,
-   * revokes all active ephemeral grants, closes all sockets, and deletes runtime
-   * socket & endpoint files.
+   * Immediately stops the local IPC listener, closes pairing window, cancels pending
+   * requests, revokes all active ephemeral grants, closes all sockets, and deletes
+   * managed runtime socket & endpoint files.
    */
   disable(reason = "bridge_disabled") {
     const wasEnabled = this.#enabled || this.#transport !== null;
     this.#enabled = false;
     this.#closeAllDialogs();
+    this.#detachPairingWindowWatchers();
     this.#pairingService.cancelAll(
       "BRIDGE_DISABLED",
       "Local MCP bridge was disabled."
@@ -330,6 +542,7 @@ export class ZoarMcpGatewayController {
 
   revokeAll() {
     this.#closeAllDialogs();
+    this.#detachPairingWindowWatchers();
     this.#pairingService.cancelAll(
       "USER_DENIED",
       "All agent connections were revoked by the user."
@@ -342,22 +555,30 @@ export class ZoarMcpGatewayController {
 
   approvePairing(pairingId, opts) {
     this.#closeDialog(pairingId);
-    return this.#pairingService.approve(pairingId, opts);
+    const res = this.#pairingService.approve(pairingId, opts);
+    if (!this.#pairingService.getWindowState().open) {
+      this.#detachPairingWindowWatchers();
+    }
+    return res;
   }
 
   denyPairing(pairingId, code = "USER_DENIED", message = undefined) {
     this.#closeDialog(pairingId);
-    return this.#pairingService.deny(pairingId, code, message);
+    const res = this.#pairingService.deny(pairingId, code, message);
+    if (!this.#pairingService.getWindowState().open) {
+      this.#detachPairingWindowWatchers();
+    }
+    return res;
   }
 
   #closeDialog(pairingId) {
-    const closer = this.#activeDialogs.get(pairingId);
-    if (closer) {
+    const closeFn = this.#activeDialogs.get(pairingId);
+    if (closeFn) {
       this.#activeDialogs.delete(pairingId);
       try {
-        closer();
+        closeFn();
       } catch {
-        // Ignore closed window.
+        // Ignore already-closed dialog errors.
       }
     }
   }
@@ -378,26 +599,30 @@ export class ZoarMcpGatewayController {
   }
 
   async #handleMessage(conn, rawMsg) {
-    if (!this.#enabled) {
-      this.#sendError(
-        conn,
-        rawMsg?.id ?? null,
-        "BRIDGE_DISABLED",
-        "Local MCP bridge is disabled."
-      );
+    const reqId = typeof rawMsg?.id === "string" ? rawMsg.id : null;
+    if (!this.#enabled || this.#shuttingDown) {
+      this.#sendError(conn, reqId, "BRIDGE_DISABLED", "Local MCP bridge is disabled.");
       return;
     }
+
+    // SEC-B1: Re-check profile & master-switch eligibility on every incoming message.
+    const eligibility = this.checkEligibility();
+    if (!eligibility.eligible) {
+      this.disable(eligibility.reason);
+      this.#sendError(conn, reqId, eligibility.code, eligibility.message);
+      return;
+    }
+
+    this.#connectionRegistry.touch(conn.connectionId);
 
     const validated = validateIpcRequest(rawMsg);
     if (!validated.ok) {
-      this.#sendError(conn, validated.id, validated.code, validated.message);
+      this.#sendError(conn, reqId, validated.code, validated.message);
       return;
     }
-
     const req = validated.request;
-    const reqController = this.#connectionRegistry.beginRequest(
-      conn.connectionId
-    );
+
+    const reqController = this.#connectionRegistry.beginRequest(conn.connectionId);
     if (!reqController) {
       this.#sendError(
         conn,
@@ -410,21 +635,25 @@ export class ZoarMcpGatewayController {
 
     try {
       if (req.op === "pair.request") {
-        await this.#handlePairingRequest(conn, req, reqController.signal);
+        await this.#handlePairingRequest(
+          conn,
+          req,
+          reqController.signal,
+          eligibility
+        );
         return;
       }
 
-      // All non-pairing operations require valid, non-expired, non-revoked, non-replayed auth.
+      // Authenticated operations: validate credential, instance, expiry, revocation, capability, replay.
       const authResult = this.#credentialService.authenticate({
         agentId: req.auth.agentId,
         credential: req.auth.credential,
         instanceId: req.auth.instanceId,
         nonce: req.auth.nonce,
-        requestId: req.id,
         timestamp: req.auth.timestamp,
+        requestId: req.id,
         requiredCapability: "connection",
       });
-
       if (!authResult.ok) {
         this.#sendError(conn, req.id, authResult.code, authResult.message);
         return;
@@ -433,28 +662,40 @@ export class ZoarMcpGatewayController {
       const grant = authResult.grant;
       this.#connectionRegistry.bindAgent(conn.connectionId, grant.agentId);
 
-      // Run bounded handler with cooperative cancellation & timeout.
-      const result = await this.#runBoundedAuthenticatedOp(
+      const responsePayload = await this.#runBoundedAuthenticatedOp(
         req,
         grant,
         reqController.signal
       );
 
-      // Revalidate authorization immediately before releasing any response (Section 11).
+      // Revalidate eligibility, bridge state, abort signal, and grant immediately before releasing response.
+      const postElig = this.checkEligibility();
+      if (!postElig.eligible) {
+        this.disable(postElig.reason);
+        this.#sendError(conn, req.id, postElig.code, postElig.message);
+        return;
+      }
+      if (!this.#enabled || this.#shuttingDown || reqController.signal.aborted) {
+        this.#sendError(
+          conn,
+          req.id,
+          "CANCELLED",
+          "Request authorization ended before response could be delivered."
+        );
+        return;
+      }
       if (
-        !this.#enabled ||
-        reqController.signal.aborted ||
-        (req.op !== "connection.disconnect" &&
-          !this.#credentialService.isGrantCurrentlyValid(
-            grant.agentId,
-            grant.revocationEpoch
-          ))
+        req.op !== "connection.disconnect" &&
+        !this.#credentialService.isGrantCurrentlyValid(
+          grant.agentId,
+          grant.revocationEpoch
+        )
       ) {
         this.#sendError(
           conn,
           req.id,
           "PERMISSION_DENIED",
-          "Authorization revoked or expired before response release."
+          "Agent credential is no longer valid."
         );
         return;
       }
@@ -463,7 +704,7 @@ export class ZoarMcpGatewayController {
         v: IPC_PROTOCOL_VERSION,
         id: req.id,
         ok: true,
-        result,
+        result: responsePayload,
       });
 
       if (req.op === "connection.disconnect") {
@@ -489,15 +730,29 @@ export class ZoarMcpGatewayController {
     }
   }
 
-  async #handlePairingRequest(conn, req, signal) {
-    // Reject if the only active window is private (no non-private context).
-    const browserWin = this.#pairingPrompter
-      ? null
-      : findTrustedNonPrivateWindow();
-    const isPrivateOnly =
-      !this.#pairingPrompter &&
-      !browserWin &&
-      Services.wm.getMostRecentBrowserWindow() !== null;
+  async #handlePairingRequest(conn, req, signal, eligibility) {
+    // SEC-B2 & SEC-B5: Strict originating non-private window binding; NEVER fall back
+    // to a background normal window and NEVER open dialogs when a private window is active.
+    let originWin = null;
+    let isPrivateContext = false;
+    if (!this.#pairingPrompter) {
+      if (isForegroundWindowPrivate()) {
+        this.closePairingWindow(
+          "PERMISSION_DENIED",
+          "Pairing denied while a Private Browsing window is active."
+        );
+        isPrivateContext = true;
+      } else {
+        const candidate = this.#pairingOriginWindowRef?.deref() ?? null;
+        if (
+          candidate &&
+          !candidate.closed &&
+          !lazy.PrivateBrowsingUtils.isWindowPrivate(candidate)
+        ) {
+          originWin = candidate;
+        }
+      }
+    }
 
     const created = this.#pairingService.createPairingRequest({
       clientLabel: req.clientLabel,
@@ -505,7 +760,7 @@ export class ZoarMcpGatewayController {
       requestedCapabilities: req.requestedCapabilities,
       requestedInstanceId: req.instanceId,
       connectionId: conn.connectionId,
-      isPrivateContext: isPrivateOnly,
+      isPrivateContext,
     });
 
     if (!created.ok) {
@@ -514,6 +769,10 @@ export class ZoarMcpGatewayController {
     }
 
     const { pairing, decisionPromise } = created;
+    const dialogPairing = Object.freeze({
+      ...pairing,
+      environmentLabel: eligibility.message,
+    });
 
     const onAbort = () => {
       this.denyPairing(
@@ -526,17 +785,19 @@ export class ZoarMcpGatewayController {
 
     try {
       if (this.#pairingPrompter) {
-        // Deterministic hook for automated unit/integration testing.
-        Promise.resolve(this.#pairingPrompter(pairing, this)).catch(() => {
+        Promise.resolve(this.#pairingPrompter(dialogPairing, this)).catch(() => {
           this.denyPairing(
             pairing.pairingId,
             "USER_DENIED",
             "Pairing confirmation failed closed."
           );
         });
-      } else if (browserWin) {
-        const closeHandle = lazy.showPairingDialog(browserWin, pairing, {
-          onApprove: () => this.approvePairing(pairing.pairingId),
+      } else if (originWin && !originWin.closed && !isForegroundWindowPrivate()) {
+        const closeHandle = lazy.showPairingDialog(originWin, dialogPairing, {
+          onApprove: () =>
+            this.approvePairing(pairing.pairingId, {
+              expectedGeneration: pairing.generation,
+            }),
           onCancel: () =>
             this.denyPairing(
               pairing.pairingId,
@@ -549,19 +810,32 @@ export class ZoarMcpGatewayController {
         this.denyPairing(
           pairing.pairingId,
           "PERMISSION_DENIED",
-          "No trusted non-private Zoar window is available to confirm pairing."
+          "Originating non-private Zoar window is no longer available to confirm pairing."
         );
       }
 
       const outcome = await decisionPromise;
       this.#closeDialog(pairing.pairingId);
 
-      if (!outcome.ok || !this.#enabled || signal.aborted) {
+      // Re-verify eligibility, bridge enabled state, and connection alive before delivering credential.
+      const postElig = this.checkEligibility();
+      if (
+        !outcome.ok ||
+        !postElig.eligible ||
+        !this.#enabled ||
+        signal.aborted ||
+        conn.closed
+      ) {
+        if (outcome.ok && outcome.grant?.agentId) {
+          this.#credentialService.revokeAgent(outcome.grant.agentId);
+        }
         this.#sendError(
           conn,
           req.id,
-          outcome.code || "USER_DENIED",
-          outcome.message || "Agent pairing denied."
+          !postElig.eligible ? postElig.code : outcome.code || "USER_DENIED",
+          !postElig.eligible
+            ? postElig.message
+            : outcome.message || "Agent pairing denied."
         );
         return;
       }

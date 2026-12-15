@@ -14,6 +14,12 @@ const {
 const { ZoarMcpGateway } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/mcp/ZoarMcpGateway.sys.mjs"
 );
+const {
+  ISOLATED_PROFILE_MARKER_NAME,
+  ISOLATED_PROFILE_PREF,
+} = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/mcp/ProfileEligibility.sys.mjs"
+);
 const { showPairingDialog } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/ui/mcp/PairingDialog.sys.mjs"
 );
@@ -23,6 +29,22 @@ const { HttpServer } = ChromeUtils.importESModule(
 
 let baseUrl;
 let docRequests = 0;
+
+async function provisionDisposableProfile() {
+  const norm = PathUtils.normalize(PathUtils.profileDir);
+  const markerPath = PathUtils.join(norm, ISOLATED_PROFILE_MARKER_NAME);
+  await IOUtils.writeUTF8(
+    markerPath,
+    JSON.stringify({
+      version: 1,
+      isolatedTestProfile: true,
+      profilePath: norm,
+    }) + "\n"
+  );
+  await IOUtils.setPermissions(markerPath, 0o600);
+  Services.prefs.setBoolPref(ISOLATED_PROFILE_PREF, true);
+  return markerPath;
+}
 
 add_setup(function () {
   const server = new HttpServer();
@@ -37,14 +59,29 @@ add_setup(function () {
 
   registerCleanupFunction(async () => {
     ZoarMcpGateway.disable("test_cleanup");
+    Services.prefs.clearUserPref(ISOLATED_PROFILE_PREF);
+    const markerPath = PathUtils.join(
+      PathUtils.profileDir,
+      ISOLATED_PROFILE_MARKER_NAME
+    );
+    if (await IOUtils.exists(markerPath)) {
+      await IOUtils.remove(markerPath);
+    }
     await new Promise(resolve => server.stop(resolve));
   });
 });
 
-add_task(async function test_default_off_trusted_enable_pairing_dialog_and_zero_wakeups() {
-  // 1. Default-off invariant: no listener active on fresh startup
+add_task(async function test_sec_b1_b2_b5_hardened_pairing_and_zero_wakeups() {
+  // 1. Default-off & SEC-B1 unprovisioned ordinary profile denied fail-closed
   Assert.equal(ZoarMcpGateway.enabled, false, "MCP bridge is disabled by default");
-  Assert.equal(ZoarMcpGateway.getUiState().socketPath, null, "No socket active while disabled");
+  const deniedBeforeProvision = await ZoarMcpGateway.enable();
+  Assert.equal(
+    deniedBeforeProvision.ok,
+    false,
+    "SEC-B1: Unprovisioned profile cannot enable MCP bridge"
+  );
+  Assert.equal(deniedBeforeProvision.code, "PERMISSION_DENIED");
+  Assert.equal(ZoarMcpGateway.getUiState().socketPath, null, "No socket created on denial");
 
   const win = await BrowserTestUtils.openNewBrowserWindow();
   registerCleanupFunction(async () => {
@@ -69,7 +106,7 @@ add_task(async function test_default_off_trusted_enable_pairing_dialog_and_zero_
   });
   const requestsBefore = docRequests;
 
-  // 2. Open about:zoar-settings#general and verify minimal trusted bridge toggle
+  // 2. Open about:zoar-settings#general on unprovisioned profile -> toggle MUST be disabled
   openZoarFocusSettings(win, "#general");
   const browser = await TestUtils.waitForCondition(() => {
     const b = win.gBrowser.selectedBrowser;
@@ -81,92 +118,110 @@ add_task(async function test_default_off_trusted_enable_pairing_dialog_and_zero_
   );
   const doc = browser.contentDocument;
   const toggle = doc.getElementById("zoar-focus-mcp-enabled");
+  Assert.equal(toggle.disabled, true, "SEC-B1: Toggle disabled on unprovisioned profile");
   Assert.equal(toggle.checked, false, "Bridge toggle defaults to OFF");
 
-  // 3. Explicit user enable via trusted chrome
-  toggle.click();
+  // 3. Provision disposable isolated profile & reload Settings -> toggle enabled
+  await provisionDisposableProfile();
+  const reloaded = BrowserTestUtils.browserLoaded(browser, false, url =>
+    url.startsWith(ZOAR_SETTINGS_URL)
+  );
+  browser.reload();
+  await reloaded;
+  await TestUtils.waitForCondition(
+    () => {
+      const cb = browser.contentDocument?.getElementById("zoar-focus-mcp-enabled");
+      return cb && cb.disabled === false;
+    },
+    "Toggle unlocked after explicit isolated profile provisioning"
+  );
+  const doc2 = browser.contentDocument;
+  const toggle2 = doc2.getElementById("zoar-focus-mcp-enabled");
+
+  // 4. Explicit user enable -> socket active, pairing window CLOSED by default (SEC-B2)
+  toggle2.click();
   await TestUtils.waitForCondition(
     () => ZoarMcpGateway.enabled && ZoarMcpGateway.getUiState().socketPath,
     "Local Unix socket IPC enabled explicitly"
   );
   const enabledState = ZoarMcpGateway.getUiState();
   Assert.equal(enabledState.transport, "unix");
-  Assert.ok(await IOUtils.exists(enabledState.socketPath), "Unix socket exists");
-  Assert.ok(await IOUtils.exists(enabledState.endpointPath), "endpoint.json exists");
+  Assert.equal(enabledState.pairingWindow.open, false, "SEC-B2: Pairing window defaults to CLOSED");
+  Assert.equal(
+    doc2.getElementById("zoar-focus-mcp-pair-row").hidden,
+    false,
+    "Pair an agent control visible once enabled"
+  );
 
-  // 4. Native Pure Focus Pairing Dialog: Cancel / Escape fails closed + restores focus
+  // Unsolicited pair request while window closed -> silently denied, ZERO dialog
+  const unsol = ZoarMcpGateway.pairingService.createPairingRequest({
+    clientLabel: "Unsolicited Agent",
+    connectionId: "ui-unsol",
+  });
+  Assert.equal(unsol.ok, false, "SEC-B2: Unsolicited request denied while window closed");
+  Assert.equal(unsol.code, "PERMISSION_DENIED");
+  Assert.ok(
+    !win.document.getElementById("zoar-mcp-pairing-dialog"),
+    "Zero modal popup on unsolicited request"
+  );
+
+  // 5. User clicks "Pair an agent" -> bounded 60s window opens -> Escape cancels & closes window
+  doc2.getElementById("zoar-focus-mcp-pair-btn").click();
+  await TestUtils.waitForCondition(
+    () => ZoarMcpGateway.getUiState().pairingWindow.open === true,
+    "Pairing window opened by user click"
+  );
+
   const reqCancel = ZoarMcpGateway.pairingService.createPairingRequest({
     clientLabel: "Untrusted Probe Client",
     connectionId: "ui-test-conn-1",
   });
   Assert.equal(reqCancel.ok, true);
+
+  // 2nd concurrent request while 1st pending -> BUSY, does NOT replace 1st dialog (SEC-B2)
+  const reqSecond = ZoarMcpGateway.pairingService.createPairingRequest({
+    clientLabel: "Second Spam Client",
+    connectionId: "ui-test-conn-spam",
+  });
+  Assert.equal(reqSecond.ok, false);
+  Assert.equal(reqSecond.code, "BUSY");
+
   const closeCancelDlg = showPairingDialog(win, reqCancel.pairing, {
-    onApprove: () => ZoarMcpGateway.approvePairing(reqCancel.pairing.pairingId),
+    onApprove: () =>
+      ZoarMcpGateway.approvePairing(reqCancel.pairing.pairingId, {
+        expectedGeneration: reqCancel.pairing.generation,
+      }),
     onCancel: () => ZoarMcpGateway.denyPairing(reqCancel.pairing.pairingId),
   });
-  const dialog = win.document.getElementById("zoar-mcp-pairing-dialog");
-  Assert.ok(dialog, "Native trusted-chrome pairing dialog mounted");
-  Assert.equal(
-    win.document.getElementById("zoar-mcp-pairing-client-value").textContent,
-    "Untrusted Probe Client",
-    "Claimed client label displayed cleanly"
-  );
   Assert.equal(
     win.document.activeElement?.id,
     "zoar-mcp-pairing-cancel",
     "Cancel button receives initial safe focus"
   );
-  // Press Escape -> fails closed
+  // Press Escape -> fails closed AND closes pairing window
   EventUtils.synthesizeKey("KEY_Escape", {}, win);
   const cancelOutcome = await reqCancel.decisionPromise;
   closeCancelDlg();
   Assert.equal(cancelOutcome.ok, false, "Escape cancelled pairing fail-closed");
   Assert.equal(cancelOutcome.code, "USER_DENIED");
-  Assert.ok(
-    !win.document.getElementById("zoar-mcp-pairing-dialog"),
-    "Pairing dialog cleaned up"
+  Assert.equal(
+    ZoarMcpGateway.getUiState().pairingWindow.open,
+    false,
+    "Pairing window closed automatically after Cancel"
   );
 
-  // 5. Native Pure Focus Pairing Dialog: Connect approves single-use grant & updates UI
-  const reqApprove = ZoarMcpGateway.pairingService.createPairingRequest({
-    clientLabel: "Approved Local MCP Client",
-    connectionId: "ui-test-conn-2",
-  });
-  Assert.equal(reqApprove.ok, true);
-  showPairingDialog(win, reqApprove.pairing, {
-    onApprove: () => ZoarMcpGateway.approvePairing(reqApprove.pairing.pairingId),
-    onCancel: () => ZoarMcpGateway.denyPairing(reqApprove.pairing.pairingId),
-  });
-  win.document.getElementById("zoar-mcp-pairing-connect").click();
-  const approveOutcome = await reqApprove.decisionPromise;
-  Assert.equal(approveOutcome.ok, true, "Connect issued ephemeral grant");
-  Assert.equal(approveOutcome.credential.length, 64);
-
-  // Verify Focus Settings UI shows connected agent (claimed label, NO credential!)
+  // 6. SEC-B5: Open pairing window in normal win, then open Private Browsing window ->
+  //    pairing window MUST close automatically with zero background dialog!
+  doc2.getElementById("zoar-focus-mcp-pair-btn").click();
   await TestUtils.waitForCondition(
-    () =>
-      !doc.getElementById("zoar-focus-mcp-agents").hidden &&
-      doc.getElementById("zoar-focus-mcp-agents").textContent.includes(
-        "Approved Local MCP Client"
-      ),
-    "Connected agent visible in trusted settings"
+    () => ZoarMcpGateway.getUiState().pairingWindow.open === true,
+    "Pairing window opened before private test"
   );
-  Assert.ok(
-    !doc.body.textContent.includes(approveOutcome.credential),
-    "Raw credential is NEVER rendered in DOM"
-  );
-
-  // 6. Revoke all via trusted UI removes grant immediately
-  doc.getElementById("zoar-focus-mcp-revoke-all").click();
-  await TestUtils.waitForCondition(
-    () =>
-      ZoarMcpGateway.getUiState().connectedAgents.length === 0 &&
-      doc.getElementById("zoar-focus-mcp-agents").hidden,
-    "Revoke all cleared connected agent"
-  );
-
-  // 7. Private Browsing window cannot enable or pair MCP bridge
   const pbmWin = await BrowserTestUtils.openNewBrowserWindow({ private: true });
+  await TestUtils.waitForCondition(
+    () => ZoarMcpGateway.getUiState().pairingWindow.open === false,
+    "SEC-B5: Pairing window closed automatically when Private Browsing took foreground"
+  );
   openZoarFocusSettings(pbmWin, "#general");
   const pbmBrowser = await TestUtils.waitForCondition(() => {
     const b = pbmWin.gBrowser.selectedBrowser;
@@ -181,9 +236,53 @@ add_task(async function test_default_off_trusted_enable_pairing_dialog_and_zero_
     "MCP bridge toggle disabled in Private Browsing window"
   );
   await BrowserTestUtils.closeWindow(pbmWin);
+  win.focus();
 
-  // 8. Disable bridge deletes socket & endpoint cleanly
-  toggle.click();
+  // 7. Re-open pairing window via "Pair an agent" -> Connect -> UI shows agent (NO credential)
+  doc2.getElementById("zoar-focus-mcp-pair-btn").click();
+  await TestUtils.waitForCondition(
+    () => ZoarMcpGateway.getUiState().pairingWindow.open === true
+  );
+  const reqApprove = ZoarMcpGateway.pairingService.createPairingRequest({
+    clientLabel: "Approved Local MCP Client",
+    connectionId: "ui-test-conn-2",
+  });
+  Assert.equal(reqApprove.ok, true);
+  showPairingDialog(win, reqApprove.pairing, {
+    onApprove: () =>
+      ZoarMcpGateway.approvePairing(reqApprove.pairing.pairingId, {
+        expectedGeneration: reqApprove.pairing.generation,
+      }),
+    onCancel: () => ZoarMcpGateway.denyPairing(reqApprove.pairing.pairingId),
+  });
+  win.document.getElementById("zoar-mcp-pairing-connect").click();
+  const approveOutcome = await reqApprove.decisionPromise;
+  Assert.equal(approveOutcome.ok, true, "Connect issued ephemeral grant");
+  Assert.equal(
+    ZoarMcpGateway.getUiState().pairingWindow.open,
+    false,
+    "Pairing window auto-closed after Connect"
+  );
+
+  await TestUtils.waitForCondition(
+    () =>
+      !doc2.getElementById("zoar-focus-mcp-agents").hidden &&
+      doc2.getElementById("zoar-focus-mcp-agents").textContent.includes(
+        "Approved Local MCP Client"
+      ),
+    "Connected agent visible in trusted settings"
+  );
+  Assert.ok(
+    !doc2.body.textContent.includes(approveOutcome.credential),
+    "Raw credential is NEVER rendered in DOM"
+  );
+
+  // 8. Revoke all & Disable bridge cleans socket + endpoint cleanly
+  doc2.getElementById("zoar-focus-mcp-revoke-all").click();
+  await TestUtils.waitForCondition(
+    () => ZoarMcpGateway.getUiState().connectedAgents.length === 0
+  );
+  toggle2.click();
   await TestUtils.waitForCondition(() => !ZoarMcpGateway.enabled);
   Assert.equal(await IOUtils.exists(enabledState.socketPath), false, "Socket cleaned up");
   Assert.equal(await IOUtils.exists(enabledState.endpointPath), false, "Endpoint cleaned up");

@@ -13,6 +13,8 @@ MOZ_SRC_FILES += [
     "mcp/IpcFraming.sys.mjs",
     "mcp/LocalTransport.sys.mjs",
     "mcp/PairingService.sys.mjs",
+    "mcp/PosixPathSafety.sys.mjs",
+    "mcp/ProfileEligibility.sys.mjs",
     "mcp/ZoarMcpGateway.sys.mjs",
     "session/SessionReconciler.sys.mjs",
     "session/TabIdentityManager.sys.mjs",

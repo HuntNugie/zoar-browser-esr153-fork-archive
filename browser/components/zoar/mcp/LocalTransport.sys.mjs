@@ -4,19 +4,22 @@
 
 /**
  * Local IPC transport abstraction + Linux/POSIX Unix Domain Socket transport
- * using pinned Firefox ESR 153.9.0 nsIServerSocket.initWithFilename.
+ * using pinned Firefox ESR 153.9.0 nsIServerSocket.initWithFilename (SEC-B3 / SEC-B4).
  *
  * Security & lifecycle invariants:
  * - Zero TCP/IP network listener — Unix domain socket only (0o600 socket inside
- *   a 0o700 non-symlink directory, guaranteed sun_path <= 96 bytes).
+ *   an exclusively created 0o700 non-symlink directory, guaranteed sun_path <= 96 bytes).
+ * - Producer validates owner UID, restrictive mode, non-symlink ancestors, and
+ *   refuses to chmod/chown foreign files or follow symlinks.
  * - Non-secret endpoint descriptor (<profile>/zoar-mcp/endpoint.json, 0o600)
- *   contains ONLY transport metadata (protocolVersion, transport, socketPath,
- *   instanceId, profileHash) — NEVER credentials or secrets.
+ *   written via exclusive temp file + atomic move; contains ONLY transport metadata
+ *   (protocolVersion, transport, socketPath, instanceId, profileHash, pid) — NEVER secrets.
  * - Pre-allocation bounded frame decoding via IpcFrameDecoder (MAX 64 KiB).
- * - Synchronous cleanup removes socket file, socket directory, and endpoint
- *   descriptor on disable or browser shutdown.
+ * - Startup stale cleanup (`cleanupStaleRuntimeFiles`) validates ownership, confinement,
+ *   and socket liveness via nsISocketTransportService before unlinking dead crash artifacts.
  */
 
+import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
   IpcFrameDecoder,
   IpcFrameError,
@@ -25,9 +28,19 @@ import {
   encodeIpcFrame,
 } from "moz-src:///browser/components/zoar/mcp/IpcFraming.sys.mjs";
 import { randomHex } from "moz-src:///browser/components/zoar/mcp/CredentialService.sys.mjs";
+import {
+  MANAGED_SOCKET_BASENAME,
+  MAX_UNIX_SOCKET_PATH_BYTES,
+  getSafeRuntimeRoots,
+  posixLstat,
+  validateConfinedSocketPath,
+  verifyNoSymlinkAncestors,
+  verifyOwnedNonSymlink,
+} from "moz-src:///browser/components/zoar/mcp/PosixPathSafety.sys.mjs";
 
 const MAX_READ_CHUNK_BYTES = 16_384;
-const MAX_UNIX_SOCKET_PATH_BYTES = 96; // safely below Linux sun_path 108-byte cap
+const MAX_STALE_DESCRIPTOR_BYTES = 4096;
+const LIVENESS_PROBE_TIMEOUT_MS = 250;
 const utf8Encoder = new TextEncoder();
 
 function makeLocalFile(pathStr) {
@@ -36,59 +49,307 @@ function makeLocalFile(pathStr) {
   return file;
 }
 
-function safeRemoveSync(pathStr, recursive = false) {
+/**
+ * Safely unlinks a single non-symlink managed file or empty managed directory
+ * (NEVER recursive, NEVER follows symlinks, NEVER touches foreign UID).
+ */
+function safeUnlinkOwnedLeafSync(pathStr, expectedType) {
   if (!pathStr) {
-    return;
+    return false;
   }
   try {
+    const check = verifyOwnedNonSymlink(pathStr, {
+      expectedType,
+      requireRestrictiveMode: false,
+    });
+    if (!check.ok) {
+      return false;
+    }
     const f = makeLocalFile(pathStr);
-    if (f.exists()) {
-      f.remove(recursive);
+    if (f.exists() && !f.isSymlink()) {
+      f.remove(false);
+      return true;
     }
   } catch {
-    // Ignore races during shutdown teardown.
+    // Ignore races during teardown or non-empty dir rmdir.
   }
+  return false;
 }
 
-function chooseSafeSocketDir(shortId) {
-  const env = Cc["@mozilla.org/process/environment;1"].getService(
-    Ci.nsIEnvironment
-  );
-  const candidates = [];
-  const xdgRuntime = env.exists("XDG_RUNTIME_DIR")
-    ? env.get("XDG_RUNTIME_DIR")
-    : "";
-  if (xdgRuntime) {
-    candidates.push(PathUtils.join(xdgRuntime, `zm-${shortId}`));
+/**
+ * Ensures <profileDir>/zoar-mcp exists as a private 0o700 non-symlink directory
+ * owned by the current UID. Never auto-chmods or follows symlinks.
+ */
+async function ensureOwnedEndpointDir(profileDir) {
+  const normProfile = PathUtils.normalize(profileDir);
+  const profCheck = verifyOwnedNonSymlink(normProfile, {
+    expectedType: "dir",
+    requireRestrictiveMode: false,
+  });
+  if (!profCheck.ok || !verifyNoSymlinkAncestors(normProfile, "/").ok) {
+    throw new Error(`Unsafe profile directory: ${profCheck.reason || "ancestor_symlink"}`);
   }
-  candidates.push(PathUtils.join("/tmp", `zm-${shortId}`));
 
-  for (const dirPath of candidates) {
-    const sockPath = PathUtils.join(dirPath, "ipc.sock");
-    if (utf8Encoder.encode(sockPath).byteLength <= MAX_UNIX_SOCKET_PATH_BYTES) {
-      return { dirPath, sockPath };
+  const endpointDir = PathUtils.join(normProfile, "zoar-mcp");
+  const st = posixLstat(endpointDir);
+  if (!st.exists) {
+    await IOUtils.makeDirectory(endpointDir, {
+      createAncestors: false,
+      permissions: 0o700,
+    });
+  }
+  const dirCheck = verifyOwnedNonSymlink(endpointDir, {
+    expectedType: "dir",
+    requireRestrictiveMode: true,
+  });
+  if (!dirCheck.ok) {
+    throw new Error(
+      `Refusing unsafe endpoint directory (${dirCheck.reason}): ${endpointDir}`
+    );
+  }
+  return endpointDir;
+}
+
+/**
+ * Atomically creates a fresh 0o700 `zm-*` runtime directory inside a verified
+ * safe runtime root ($XDG_RUNTIME_DIR or sticky /tmp) with sun_path <= 96 bytes.
+ */
+async function createManagedRuntimeDir(shortId) {
+  const roots = getSafeRuntimeRoots();
+  for (const rootDir of roots) {
+    const sampleSock = PathUtils.join(
+      rootDir,
+      `zm-${shortId}-99`,
+      MANAGED_SOCKET_BASENAME
+    );
+    if (utf8Encoder.encode(sampleSock).byteLength > MAX_UNIX_SOCKET_PATH_BYTES) {
+      continue;
     }
-  }
-  throw new Error("Unable to allocate Unix socket path within sun_path limit.");
-}
-
-function ensurePrivateDirectorySync(dirPath) {
-  const dir = makeLocalFile(dirPath);
-  if (dir.exists()) {
-    if (dir.isSymlink() || !dir.isDirectory()) {
+    const createdDir = await IOUtils.createUniqueDirectory(
+      rootDir,
+      `zm-${shortId}`,
+      0o700
+    );
+    const dirCheck = verifyOwnedNonSymlink(createdDir, {
+      expectedType: "dir",
+      requireRestrictiveMode: true,
+    });
+    const sockPath = PathUtils.join(createdDir, MANAGED_SOCKET_BASENAME);
+    const confined = validateConfinedSocketPath(sockPath);
+    if (!dirCheck.ok || !confined.ok) {
+      safeUnlinkOwnedLeafSync(createdDir, "dir");
       throw new Error(
-        `Refusing to use non-directory or symlink path for IPC: ${dirPath}`
+        `Created runtime directory failed safety validation (${dirCheck.reason || confined.reason}).`
       );
     }
-    try {
-      dir.permissions = 0o700;
-    } catch {
-      // Ignore if platform rejects chmod on existing dir.
-    }
-  } else {
-    dir.create(Ci.nsIFile.DIRECTORY_TYPE, 0o700);
+    return { dirPath: createdDir, sockPath };
   }
-  return dir;
+  throw new Error(
+    "Unable to allocate safe managed Unix socket directory within sun_path limit."
+  );
+}
+
+/**
+ * Probes whether a Unix domain socket is actively listening (owned by a live
+ * process). Returns true if live, false if dead (ECONNREFUSED / ENOENT / closed).
+ */
+export async function probeUnixSocketAlive(socketPath) {
+  const sts = Cc["@mozilla.org/network/socket-transport-service;1"].getService(
+    Ci.nsISocketTransportService
+  );
+  const sockFile = makeLocalFile(socketPath);
+  if (!sockFile.exists()) {
+    return false;
+  }
+  return await new Promise(resolve => {
+    let settled = false;
+    let transport = null;
+    let inStream = null;
+    const finish = alive => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      try {
+        inStream?.close();
+      } catch {
+        // Ignore.
+      }
+      try {
+        transport?.close(Cr.NS_OK);
+      } catch {
+        // Ignore.
+      }
+      resolve(alive);
+    };
+    const timer = setTimeout(() => finish(false), LIVENESS_PROBE_TIMEOUT_MS);
+
+    try {
+      transport = sts.createUnixDomainTransport(sockFile);
+      transport.setEventSink(
+        {
+          onTransportStatus(_t, status) {
+            if (status === Ci.nsISocketTransport.STATUS_CONNECTED_TO) {
+              finish(true);
+            }
+          },
+        },
+        Services.tm.currentThread
+      );
+      inStream = transport
+        .openInputStream(0, 0, 0)
+        .QueryInterface(Ci.nsIAsyncInputStream);
+      inStream.asyncWait(
+        {
+          onInputStreamReady(stream) {
+            try {
+              stream.available();
+              finish(true);
+            } catch {
+              finish(false);
+            }
+          },
+        },
+        0,
+        0,
+        Services.tm.currentThread
+      );
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+/**
+ * Startup crash-recovery sweep (SEC-B4): safely removes stale `<profile>/zoar-mcp/endpoint.json`
+ * and dead managed `zm-<id>/ipc.sock` left behind by an abrupt SIGKILL crash of THIS profile.
+ *
+ * Safety invariants:
+ * - Never enables the bridge or recovers credentials.
+ * - Validates ownership, non-symlink status, and strict path confinement BEFORE touching anything.
+ * - Probes socket liveness; NEVER unlinks a socket owned by a still-running instance!
+ * - Never follows symlinks or deletes arbitrary files outside managed paths.
+ */
+export async function cleanupStaleRuntimeFiles(profileDir) {
+  const report = {
+    checked: false,
+    cleanedEndpoint: false,
+    cleanedSocket: false,
+    cleanedSocketDir: false,
+    skippedReason: null,
+  };
+  if (!profileDir || typeof profileDir !== "string" || !profileDir.startsWith("/")) {
+    report.skippedReason = "invalid_profile_dir";
+    return report;
+  }
+
+  const normProfile = PathUtils.normalize(profileDir);
+  if (!verifyNoSymlinkAncestors(normProfile, "/").ok) {
+    report.skippedReason = "unsafe_profile_ancestors";
+    return report;
+  }
+
+  const endpointDir = PathUtils.join(normProfile, "zoar-mcp");
+  const epDirStat = posixLstat(endpointDir);
+  if (!epDirStat.exists) {
+    report.skippedReason = "no_endpoint_dir";
+    return report;
+  }
+  const epDirCheck = verifyOwnedNonSymlink(endpointDir, {
+    expectedType: "dir",
+    requireRestrictiveMode: true,
+  });
+  if (!epDirCheck.ok) {
+    report.skippedReason = `unsafe_endpoint_dir:${epDirCheck.reason}`;
+    return report;
+  }
+
+  report.checked = true;
+
+  // Sweep any leftover non-symlink owned temp files inside zoar-mcp/.
+  try {
+    const children = await IOUtils.getChildren(endpointDir);
+    for (const child of children) {
+      const name = PathUtils.filename(child);
+      if (name.startsWith("endpoint.tmp") || name === "endpoint.json.tmp") {
+        safeUnlinkOwnedLeafSync(child, "file");
+      }
+    }
+  } catch {
+    // Ignore enumeration races.
+  }
+
+  const endpointFile = PathUtils.join(endpointDir, "endpoint.json");
+  const epCheck = verifyOwnedNonSymlink(endpointFile, {
+    expectedType: "file",
+    requireRestrictiveMode: true,
+  });
+  if (!epCheck.ok) {
+    report.skippedReason = `endpoint_skipped:${epCheck.reason}`;
+    return report;
+  }
+
+  // Read & parse stale descriptor safely (bounded size).
+  let parsed = null;
+  try {
+    const info = await IOUtils.stat(endpointFile);
+    if (info.size <= 0 || info.size > MAX_STALE_DESCRIPTOR_BYTES) {
+      report.skippedReason = "invalid_descriptor_size";
+      return report;
+    }
+    const raw = await IOUtils.readUTF8(endpointFile);
+    parsed = JSON.parse(raw);
+  } catch {
+    // Malformed owned non-symlink descriptor inside our managed dir: remove descriptor only.
+    report.cleanedEndpoint = safeUnlinkOwnedLeafSync(endpointFile, "file");
+    report.skippedReason = "malformed_descriptor_cleaned";
+    return report;
+  }
+
+  const sockPath = typeof parsed?.socketPath === "string" ? parsed.socketPath : null;
+  if (!sockPath) {
+    report.cleanedEndpoint = safeUnlinkOwnedLeafSync(endpointFile, "file");
+    report.skippedReason = "missing_socket_path_cleaned";
+    return report;
+  }
+
+  const confined = validateConfinedSocketPath(sockPath);
+  if (!confined.ok) {
+    // Refuse to touch arbitrary unconfined paths, and do not blindly follow them.
+    report.skippedReason = `unconfined_socket_path:${confined.reason}`;
+    return report;
+  }
+
+  const sockDirCheck = verifyOwnedNonSymlink(confined.socketDir, {
+    expectedType: "dir",
+    requireRestrictiveMode: true,
+  });
+  const sockStat = posixLstat(confined.socketPath);
+
+  if (sockStat.exists) {
+    const sockCheck = verifyOwnedNonSymlink(confined.socketPath, {
+      expectedType: "socket",
+      requireRestrictiveMode: true,
+    });
+    if (!sockDirCheck.ok || !sockCheck.ok) {
+      report.skippedReason = `unsafe_socket_target:${!sockDirCheck.ok ? sockDirCheck.reason : sockCheck.reason}`;
+      return report;
+    }
+    // CRITICAL: verify socket is NOT owned by a still-running live instance!
+    const alive = await probeUnixSocketAlive(confined.socketPath);
+    if (alive) {
+      report.skippedReason = "live_instance_detected";
+      return report;
+    }
+    report.cleanedSocket = safeUnlinkOwnedLeafSync(confined.socketPath, "socket");
+  }
+
+  if (sockDirCheck.ok) {
+    report.cleanedSocketDir = safeUnlinkOwnedLeafSync(confined.socketDir, "dir");
+  }
+  report.cleanedEndpoint = safeUnlinkOwnedLeafSync(endpointFile, "file");
+  return report;
 }
 
 /**
@@ -138,48 +399,56 @@ class SocketConnection {
     return this.#connectionId;
   }
 
+  get closed() {
+    return this.#closed;
+  }
+
   #armRead() {
     if (this.#closed) {
       return;
     }
     try {
-      this.#rawInput.asyncWait(this, 0, 0, Services.tm.currentThread);
+      this.#rawInput.asyncWait(
+        {
+          onInputStreamReady: () => this.#onReadable(),
+        },
+        0,
+        0,
+        Services.tm.currentThread
+      );
     } catch {
       this.close();
     }
   }
 
-  onInputStreamReady(stream) {
+  #onReadable() {
     if (this.#closed) {
       return;
     }
-    let available = 0;
+    let avail = 0;
     try {
-      available = stream.available();
+      avail = this.#rawInput.available();
+    } catch {
+      this.close();
+      return;
+    }
+    if (avail <= 0) {
+      this.close();
+      return;
+    }
+
+    const toRead = Math.min(avail, MAX_READ_CHUNK_BYTES);
+    const bytes = new Uint8Array(toRead);
+    try {
+      this.#binInput.readArrayBuffer(toRead, bytes.buffer);
     } catch {
       this.close();
       return;
     }
 
-    if (available === 0) {
-      this.#armRead();
-      return;
-    }
-
+    let messages;
     try {
-      let remaining = available;
-      while (remaining > 0 && !this.#closed) {
-        const toRead = Math.min(remaining, MAX_READ_CHUNK_BYTES);
-        const rawArr = this.#binInput.readByteArray(toRead);
-        remaining -= rawArr.length;
-        const messages = this.#decoder.push(Uint8Array.from(rawArr));
-        for (const msg of messages) {
-          if (this.#closed) {
-            break;
-          }
-          this.#onMessage(this, msg);
-        }
-      }
+      messages = this.#decoder.push(bytes);
     } catch (err) {
       if (err instanceof IpcFrameError) {
         this.send({
@@ -196,60 +465,68 @@ class SocketConnection {
       return;
     }
 
-    this.#armRead();
+    for (const msg of messages) {
+      if (this.#closed) {
+        return;
+      }
+      try {
+        this.#onMessage(this, msg);
+      } catch {
+        // Handler errors are converted into structured IPC errors inside gateway.
+      }
+    }
+
+    if (!this.#closed) {
+      this.#armRead();
+    }
   }
 
-  send(payloadObj) {
+  send(payload) {
     if (this.#closed) {
       return false;
     }
     let frame;
     try {
-      frame = encodeIpcFrame(payloadObj);
+      frame = encodeIpcFrame(payload);
     } catch {
       return false;
     }
     this.#writeQueue.push({ bytes: frame, offset: 0 });
-    this.#flushWrites();
+    if (!this.#writing) {
+      this.#flushWrites();
+    }
     return true;
   }
 
   #flushWrites() {
-    if (this.#closed || this.#writing || this.#writeQueue.length === 0) {
+    if (this.#closed || !this.#writeQueue.length) {
+      this.#writing = false;
       return;
     }
     this.#writing = true;
-    try {
-      while (this.#writeQueue.length > 0 && !this.#closed) {
-        const head = this.#writeQueue[0];
-        const remaining = head.bytes.subarray(head.offset);
-        this.#binOutput.writeByteArray(Array.from(remaining));
-        this.#rawOutput.flush();
+    while (this.#writeQueue.length && !this.#closed) {
+      const head = this.#writeQueue[0];
+      const remaining = head.bytes.subarray(head.offset);
+      try {
+        this.#binOutput.writeByteArray(remaining);
         this.#writeQueue.shift();
-      }
-    } catch (err) {
-      if (err?.result === Cr.NS_BASE_STREAM_WOULD_BLOCK) {
-        this.#writing = false;
-        try {
+      } catch (err) {
+        if (err?.result === Cr.NS_BASE_STREAM_WOULD_BLOCK) {
           this.#rawOutput.asyncWait(
             {
-              onOutputStreamReady: () => {
-                this.#flushWrites();
-              },
+              onOutputStreamReady: () => this.#flushWrites(),
             },
             0,
             0,
             Services.tm.currentThread
           );
-        } catch {
-          this.close();
+          return;
         }
+        this.close();
         return;
       }
-      this.close();
-    } finally {
-      this.#writing = false;
     }
+    this.#writing = false;
   }
 
   close() {
@@ -257,31 +534,39 @@ class SocketConnection {
       return;
     }
     this.#closed = true;
-    this.#writeQueue.length = 0;
+    this.#writeQueue = [];
     this.#decoder.reset();
+    try {
+      this.#binInput.close();
+    } catch {
+      // Ignore close errors.
+    }
     try {
       this.#rawInput.close();
     } catch {
-      // Ignore already closed stream.
+      // Ignore close errors.
+    }
+    try {
+      this.#binOutput.close();
+    } catch {
+      // Ignore close errors.
     }
     try {
       this.#rawOutput.close();
     } catch {
-      // Ignore already closed stream.
+      // Ignore close errors.
     }
     try {
       this.#transport.close(Cr.NS_OK);
     } catch {
-      // Ignore already closed transport.
+      // Ignore close errors.
     }
     this.#onClose(this.#connectionId);
   }
 }
 
 /**
- * Unix Domain Socket server transport (Linux/POSIX).
- * Designed behind a minimal start()/stop()/getDescriptor() abstraction so
- * Windows named-pipe or platform-specific transports can plug in on M6-02.
+ * Linux/POSIX Unix Domain Socket local IPC transport.
  */
 export class UnixSocketTransport {
   #instanceId;
@@ -329,6 +614,7 @@ export class UnixSocketTransport {
       endpointPath: this.#endpointFilePath,
       instanceId: this.#instanceId,
       profileHash: this.#profileHash,
+      pid: Services.appinfo.processID,
     });
   }
 
@@ -337,16 +623,58 @@ export class UnixSocketTransport {
       return this.getDescriptor();
     }
 
+    // Validate managed endpoint directory BEFORE binding any socket.
+    let endpointDir = null;
+    let endpointFile = null;
+    if (this.#profileDir) {
+      endpointDir = await ensureOwnedEndpointDir(this.#profileDir);
+      endpointFile = PathUtils.join(endpointDir, "endpoint.json");
+      const existingEp = posixLstat(endpointFile);
+      if (existingEp.exists) {
+        const epCheck = verifyOwnedNonSymlink(endpointFile, {
+          expectedType: "file",
+          requireRestrictiveMode: true,
+        });
+        if (!epCheck.ok) {
+          throw new Error(
+            `Refusing to overwrite unsafe pre-existing endpoint.json (${epCheck.reason}).`
+          );
+        }
+      }
+      const existingLegacyTmp = posixLstat(`${endpointFile}.tmp`);
+      if (existingLegacyTmp.exists && existingLegacyTmp.isSymlink) {
+        throw new Error("Refusing to operate with symlinked endpoint.json.tmp.");
+      }
+    }
+
     const shortId = `${this.#profileHash.slice(0, 6)}-${randomHex(4)}`;
-    const { dirPath, sockPath } = chooseSafeSocketDir(shortId);
-    ensurePrivateDirectorySync(dirPath);
-    safeRemoveSync(sockPath, false);
+    const { dirPath, sockPath } = await createManagedRuntimeDir(shortId);
 
     const sockFile = makeLocalFile(sockPath);
     const server = Cc["@mozilla.org/network/server-socket;1"].createInstance(
       Ci.nsIServerSocket
     );
-    server.initWithFilename(sockFile, 0o600, 16);
+    try {
+      server.initWithFilename(sockFile, 0o600, 16);
+      const sockCheck = verifyOwnedNonSymlink(sockPath, {
+        expectedType: "socket",
+        requireRestrictiveMode: true,
+      });
+      if (!sockCheck.ok) {
+        throw new Error(
+          `Bound Unix socket failed ownership/mode verification (${sockCheck.reason}).`
+        );
+      }
+    } catch (err) {
+      try {
+        server.close();
+      } catch {
+        // Ignore.
+      }
+      safeUnlinkOwnedLeafSync(sockPath, "socket");
+      safeUnlinkOwnedLeafSync(dirPath, "dir");
+      throw err;
+    }
 
     this.#socketDirPath = dirPath;
     this.#socketPath = sockPath;
@@ -394,28 +722,49 @@ export class UnixSocketTransport {
     };
     server.asyncListen(listener);
 
-    // Write non-secret discovery descriptor atomically inside isolated profile.
-    if (this.#profileDir) {
-      this.#endpointDirPath = PathUtils.join(this.#profileDir, "zoar-mcp");
-      ensurePrivateDirectorySync(this.#endpointDirPath);
-      this.#endpointFilePath = PathUtils.join(
-        this.#endpointDirPath,
-        "endpoint.json"
-      );
-      const descriptor = {
-        protocolVersion: IPC_PROTOCOL_VERSION,
-        transport: "unix",
-        socketPath: this.#socketPath,
-        instanceId: this.#instanceId,
-        profileHash: this.#profileHash,
-      };
-      await IOUtils.writeJSON(this.#endpointFilePath, descriptor, {
-        tmpPath: `${this.#endpointFilePath}.tmp`,
-      });
+    // Write non-secret discovery descriptor via exclusive temp file + atomic move.
+    if (endpointDir && endpointFile) {
+      let tmpPath = null;
       try {
-        await IOUtils.setPermissions(this.#endpointFilePath, 0o600);
-      } catch {
-        // Ignore on filesystems without POSIX mode support.
+        tmpPath = await IOUtils.createUniqueFile(
+          endpointDir,
+          "endpoint.tmp",
+          0o600
+        );
+        const tmpCheck = verifyOwnedNonSymlink(tmpPath, {
+          expectedType: "file",
+          requireRestrictiveMode: true,
+        });
+        if (!tmpCheck.ok) {
+          throw new Error(
+            `Temporary endpoint descriptor failed safety check (${tmpCheck.reason}).`
+          );
+        }
+        const descriptor = {
+          protocolVersion: IPC_PROTOCOL_VERSION,
+          transport: "unix",
+          socketPath: this.#socketPath,
+          instanceId: this.#instanceId,
+          profileHash: this.#profileHash,
+          pid: Services.appinfo.processID,
+        };
+        await IOUtils.writeUTF8(tmpPath, JSON.stringify(descriptor, null, 2) + "\n");
+        await IOUtils.setPermissions(tmpPath, 0o600);
+        // Re-verify target endpoint.json did not become a symlink right before move.
+        const preMoveTarget = posixLstat(endpointFile);
+        if (preMoveTarget.exists && preMoveTarget.isSymlink) {
+          throw new Error("Refusing atomic rename over symlinked endpoint.json.");
+        }
+        await IOUtils.move(tmpPath, endpointFile);
+        tmpPath = null;
+        this.#endpointDirPath = endpointDir;
+        this.#endpointFilePath = endpointFile;
+      } catch (err) {
+        if (tmpPath) {
+          safeUnlinkOwnedLeafSync(tmpPath, "file");
+        }
+        this.stop();
+        throw err;
       }
     }
 
@@ -439,11 +788,13 @@ export class UnixSocketTransport {
       }
       this.#serverSocket = null;
     }
-    safeRemoveSync(this.#socketPath, false);
-    safeRemoveSync(this.#socketDirPath, true);
-    safeRemoveSync(this.#endpointFilePath, false);
+    // Non-recursive leaf cleanup strictly inside managed paths.
+    safeUnlinkOwnedLeafSync(this.#socketPath, "socket");
+    safeUnlinkOwnedLeafSync(this.#socketDirPath, "dir");
+    safeUnlinkOwnedLeafSync(this.#endpointFilePath, "file");
     this.#socketPath = null;
     this.#socketDirPath = null;
     this.#endpointFilePath = null;
+    this.#endpointDirPath = null;
   }
 }

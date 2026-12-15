@@ -995,8 +995,26 @@ body {
 }
 
 .zf-mcp-agents[hidden],
-.zf-mcp-actions[hidden] {
+.zf-mcp-actions[hidden],
+.zf-mcp-pair-row[hidden],
+.zf-btn[hidden] {
   display: none;
+}
+
+.zf-mcp-pair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--zf-divider);
+}
+
+.zf-mcp-pair-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 
 .zf-mcp-agent-row {

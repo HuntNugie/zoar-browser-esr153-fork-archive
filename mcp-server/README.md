@@ -50,12 +50,15 @@ node /absolute/path/to/zoar-browser/mcp-server/dist/src/index.js
 
 Mock mode preserves all M5-01 contracts: deterministic synthetic fixtures for `zoar_status`, `workspace_list`, `folder_list`, `tab_list`, and `tab_get`, with zero browser or profile access.
 
-## Running in Authenticated Local IPC Mode (M5-02)
+## Running in Authenticated Local IPC Mode (M5-02 + SEC-B1–B5 Hardened)
 
-1. Launch Zoar Browser in an **isolated disposable test profile**.
-2. Open `about:zoar-settings#general` in a non-private window and explicitly enable **Local MCP Bridge (Session Only)**.
-3. Locate the non-secret runtime descriptor `<profile>/zoar-mcp/endpoint.json` (contains `socketPath`, `instanceId`, `profileHash`, `ipcProtocolVersion` — **never** any credential).
-4. Start the sidecar with explicit IPC environment variables (never pass credentials via CLI arguments):
+1. Provision a **disposable isolated test profile** (ordinary/daily profiles are rejected fail-closed by `ProfileEligibility.sys.mjs`):
+   - Set `zoar.enabled = true` and `zoar.mcp.isolatedTestProfile = true` in the disposable profile's `user.js`.
+   - Create a `0o600` non-symlink `<profile>/zoar-mcp-isolated.json` bound to that exact canonical profile path (`{"version":1,"isolatedTestProfile":true,"profilePath":"<canonical-profile-dir>"}`).
+2. Launch Zoar Browser on that isolated profile, open `about:zoar-settings#general` in a non-private window, and enable **Enable local MCP IPC (session only)**.
+3. Locate the non-secret runtime descriptor `<profile>/zoar-mcp/endpoint.json` (`0o600`, inside `0o700` `zoar-mcp/`, containing `protocolVersion`, `transport`, `socketPath`, `instanceId`, `profileHash`, `pid` — **never** any credential).
+4. Click **Pair an agent** in `about:zoar-settings#general` to open a bounded 60-second single-use pairing window bound to that exact non-private window (pairing stays closed by default; unsolicited `pair.request` calls are rejected silently with zero popups).
+5. Start the sidecar with explicit IPC environment variables (never pass credentials via CLI arguments):
 
 ```bash
 ZOAR_MCP_MODE=ipc \
@@ -64,8 +67,8 @@ ZOAR_MCP_CLIENT_LABEL="Local Test Client" \
 node /absolute/path/to/zoar-browser/mcp-server/dist/src/index.js
 ```
 
-5. When the client invokes `zoar_status` for the first time, the sidecar submits a bounded pairing request over the Unix domain socket. Zoar Browser opens a native trusted-chrome dialog (**"Connect an agent."**) where the user explicitly clicks **Connect** or **Cancel**.
-6. On approval, the browser issues an ephemeral in-memory 256-bit credential over the local socket. On denial, timeout, disable, or browser shutdown, the sidecar fails closed and never silently falls back to mock fixtures.
+6. When the client invokes `zoar_status` during the active 60-second pairing window, Zoar Browser opens a native trusted-chrome dialog (**"Connect an agent."**) where the user explicitly clicks **Connect** or **Cancel**. Settling (Connect, Cancel, timeout, window close, or Private Browsing foreground) immediately closes the pairing window.
+7. On approval, the browser issues an ephemeral in-memory 256-bit credential over the local socket. On denial, timeout, disable, or browser shutdown, the sidecar fails closed and never silently falls back to mock fixtures.
 
 **Stdout/Stderr Contract:** `stdout` emits strictly MCP JSON-RPC frames. Redacted diagnostic logs (never containing credentials) are emitted strictly to `stderr`.
 

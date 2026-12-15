@@ -873,7 +873,8 @@ export class FocusSettingsController {
       view.append(pbmNotice);
     }
 
-    // Minimal trusted control for M5-02 Local MCP IPC (session-only, default off).
+    // Minimal trusted control for M5-02 Local MCP IPC (session-only, default off,
+    // fail-closed isolated test profile + explicit user-initiated pairing window).
     const { signal } = this.#viewLifetime;
     const mcpHeading = el(
       doc,
@@ -887,16 +888,17 @@ export class FocusSettingsController {
       labelId: "zoar-mcp-bridge-enable-label",
       descId: "zoar-mcp-bridge-enable-desc",
       onChange: async checked => {
+        const win = this.#topChromeWindow();
         if (isPrivate) {
           this.#syncCurrentView();
           return;
         }
         if (checked) {
-          const res = await ZoarMcpGateway.enable();
+          const res = await ZoarMcpGateway.enable({ window: win });
           if (!res.ok) {
             this.#showNotice(
               this.#refs.generalNotice,
-              "zoar-settings-err-locked",
+              "zoar-mcp-bridge-ineligible-profile",
               "error"
             );
           }
@@ -907,6 +909,51 @@ export class FocusSettingsController {
       },
     });
     mcpRows.append(mcpEnable.row);
+
+    const mcpPairRow = el(doc, "div", "zf-mcp-pair-row");
+    mcpPairRow.id = "zoar-focus-mcp-pair-row";
+    mcpPairRow.hidden = true;
+    const pairCopy = el(doc, "div", "zf-row-copy");
+    const pairLabel = el(doc, "span", "zf-row-label", "zoar-mcp-bridge-pair-label");
+    const pairDesc = el(doc, "span", "zf-row-desc", "zoar-mcp-bridge-pair-desc");
+    pairCopy.append(pairLabel, pairDesc);
+    const pairActions = el(doc, "div", "zf-mcp-pair-actions");
+    const pairBtn = el(doc, "button", "zf-btn", "zoar-mcp-bridge-pair-btn");
+    pairBtn.type = "button";
+    pairBtn.id = "zoar-focus-mcp-pair-btn";
+    pairBtn.dataset.primary = "true";
+    pairBtn.addEventListener(
+      "click",
+      () => {
+        const win = this.#topChromeWindow();
+        ZoarMcpGateway.openPairingWindow(win);
+        this.#syncCurrentView();
+      },
+      { signal }
+    );
+    const cancelPairBtn = el(
+      doc,
+      "button",
+      "zf-btn",
+      "zoar-mcp-bridge-cancel-pair-btn"
+    );
+    cancelPairBtn.type = "button";
+    cancelPairBtn.id = "zoar-focus-mcp-cancel-pair-btn";
+    cancelPairBtn.hidden = true;
+    cancelPairBtn.addEventListener(
+      "click",
+      () => {
+        ZoarMcpGateway.closePairingWindow(
+          "USER_DENIED",
+          "User closed the pairing window."
+        );
+        this.#syncCurrentView();
+      },
+      { signal }
+    );
+    pairActions.append(pairBtn, cancelPairBtn);
+    mcpPairRow.append(pairCopy, pairActions);
+    mcpRows.append(mcpPairRow);
 
     const mcpAgentsBox = el(doc, "div", "zf-mcp-agents");
     mcpAgentsBox.id = "zoar-focus-mcp-agents";
@@ -944,6 +991,9 @@ export class FocusSettingsController {
     this.#refs.isPrivateWindow = isPrivate;
     this.#refs.mcpEnableInput = mcpEnable.input;
     this.#refs.mcpEnableNote = mcpEnable.note;
+    this.#refs.mcpPairRow = mcpPairRow;
+    this.#refs.mcpPairBtn = pairBtn;
+    this.#refs.mcpCancelPairBtn = cancelPairBtn;
     this.#refs.mcpAgentsBox = mcpAgentsBox;
     this.#refs.mcpRevokeRow = mcpRevokeRow;
   }
@@ -1680,10 +1730,12 @@ export class FocusSettingsController {
       this.#refs.restartNotice.hidden = !master.restartRequired;
 
       if (this.#refs.mcpEnableInput) {
-        const mcpState = ZoarMcpGateway.getUiState();
+        const topWin = this.#topChromeWindow();
+        const mcpState = ZoarMcpGateway.getUiState(topWin);
         const isPrivate = Boolean(this.#refs.isPrivateWindow);
-        this.#refs.mcpEnableInput.checked = !isPrivate && mcpState.enabled;
-        this.#refs.mcpEnableInput.disabled = isPrivate;
+        const eligible = !isPrivate && Boolean(mcpState.eligibility?.eligible);
+        this.#refs.mcpEnableInput.checked = eligible && mcpState.enabled;
+        this.#refs.mcpEnableInput.disabled = !eligible;
         this.#refs.mcpEnableNote.hidden = false;
 
         if (isPrivate) {
@@ -1691,6 +1743,12 @@ export class FocusSettingsController {
             this.#refs.mcpEnableNote,
             "zoar-mcp-bridge-private-blocked"
           );
+        } else if (!eligible) {
+          const l10nId =
+            mcpState.eligibility?.reason === "zoar_master_disabled"
+              ? "zoar-mcp-bridge-master-disabled"
+              : "zoar-mcp-bridge-ineligible-profile";
+          doc.l10n.setAttributes(this.#refs.mcpEnableNote, l10nId);
         } else if (!mcpState.enabled) {
           doc.l10n.setAttributes(
             this.#refs.mcpEnableNote,
@@ -1700,6 +1758,11 @@ export class FocusSettingsController {
           doc.l10n.setAttributes(
             this.#refs.mcpEnableNote,
             "zoar-mcp-bridge-status-pending"
+          );
+        } else if (mcpState.pairingWindow?.open) {
+          doc.l10n.setAttributes(
+            this.#refs.mcpEnableNote,
+            "zoar-mcp-bridge-status-pairing-open"
           );
         } else if (mcpState.connectedAgents.length > 0) {
           doc.l10n.setAttributes(
@@ -1714,9 +1777,18 @@ export class FocusSettingsController {
           );
         }
 
+        if (this.#refs.mcpPairRow) {
+          const showPairRow = eligible && mcpState.enabled;
+          const windowOpen = Boolean(mcpState.pairingWindow?.open);
+          this.#refs.mcpPairRow.hidden = !showPairRow;
+          this.#refs.mcpPairBtn.hidden = windowOpen;
+          this.#refs.mcpPairBtn.disabled = !showPairRow || windowOpen;
+          this.#refs.mcpCancelPairBtn.hidden = !windowOpen;
+        }
+
         const agentsBox = this.#refs.mcpAgentsBox;
         agentsBox.textContent = "";
-        if (!isPrivate && mcpState.connectedAgents.length > 0) {
+        if (eligible && mcpState.connectedAgents.length > 0) {
           agentsBox.hidden = false;
           this.#refs.mcpRevokeRow.hidden = false;
           for (const agent of mcpState.connectedAgents) {

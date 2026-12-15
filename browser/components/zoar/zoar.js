@@ -16,3 +16,6 @@ pref("zoar.ui.radial.enabled", true);
 pref("zoar.shortcut.commandCenter", "Accel+Shift+Space");
 pref("zoar.shortcut.dock", "Alt+Shift+D");
 pref("zoar.shortcut.radial", "Alt+Shift+R");
+
+// Explicit isolated test profile opt-in for local MCP IPC (MUST stay false by default).
+pref("zoar.mcp.isolatedTestProfile", false);

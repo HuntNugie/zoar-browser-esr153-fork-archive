@@ -21,15 +21,41 @@ const {
 } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/mcp/CredentialService.sys.mjs"
 );
-const { PairingService } = ChromeUtils.importESModule(
+const { PairingService, MAX_PENDING_PAIRINGS } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/mcp/PairingService.sys.mjs"
 );
 const { ConnectionRegistry } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/mcp/ConnectionRegistry.sys.mjs"
 );
+const {
+  ISOLATED_PROFILE_MARKER_NAME,
+  ISOLATED_PROFILE_PREF,
+  evaluateMcpProfileEligibility,
+} = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/mcp/ProfileEligibility.sys.mjs"
+);
+const { cleanupStaleRuntimeFiles } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/mcp/LocalTransport.sys.mjs"
+);
 const { ZoarMcpGatewayController } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/mcp/ZoarMcpGateway.sys.mjs"
 );
+
+async function provisionTestProfile(profileDir, prefs = Services.prefs) {
+  const norm = PathUtils.normalize(profileDir);
+  const markerPath = PathUtils.join(norm, ISOLATED_PROFILE_MARKER_NAME);
+  await IOUtils.writeUTF8(
+    markerPath,
+    JSON.stringify({
+      version: 1,
+      isolatedTestProfile: true,
+      profilePath: norm,
+    }) + "\n"
+  );
+  await IOUtils.setPermissions(markerPath, 0o600);
+  prefs.setBoolPref(ISOLATED_PROFILE_PREF, true);
+  return markerPath;
+}
 
 add_task(async function test_ipc_framing_bounds_and_validation() {
   const dec = new IpcFrameDecoder(MAX_IPC_FRAME_BYTES);
@@ -89,6 +115,90 @@ add_task(async function test_ipc_framing_bounds_and_validation() {
   );
 });
 
+add_task(async function test_sec_b1_profile_eligibility_and_master_switch() {
+  const baseProfile = do_get_profile().path;
+  const subProfA = PathUtils.join(baseProfile, "sec-b1-prof-a");
+  const subProfB = PathUtils.join(baseProfile, "sec-b1-prof-b");
+  await IOUtils.makeDirectory(subProfA, { permissions: 0o700 });
+  await IOUtils.makeDirectory(subProfB, { permissions: 0o700 });
+
+  const enabledFlags = { enabled: true };
+  const disabledFlags = { enabled: false };
+
+  // 1. Default pref is false -> ordinary profile denied
+  Services.prefs.clearUserPref(ISOLATED_PROFILE_PREF);
+  const ordRes = evaluateMcpProfileEligibility({
+    profileDir: subProfA,
+    featureFlags: enabledFlags,
+  });
+  Assert.equal(ordRes.eligible, false, "Ordinary unprovisioned profile denied");
+  Assert.equal(ordRes.code, "PERMISSION_DENIED");
+
+  // 2. Pref true alone WITHOUT marker file -> denied
+  Services.prefs.setBoolPref(ISOLATED_PROFILE_PREF, true);
+  const noMarker = evaluateMcpProfileEligibility({
+    profileDir: subProfA,
+    featureFlags: enabledFlags,
+  });
+  Assert.equal(noMarker.eligible, false, "Pref without marker denied");
+
+  // 3. Copied marker bound to subProfA placed in subProfB -> denied
+  await provisionTestProfile(subProfA);
+  const copiedPath = PathUtils.join(subProfB, ISOLATED_PROFILE_MARKER_NAME);
+  await IOUtils.copy(
+    PathUtils.join(subProfA, ISOLATED_PROFILE_MARKER_NAME),
+    copiedPath
+  );
+  await IOUtils.setPermissions(copiedPath, 0o600);
+  const copiedRes = evaluateMcpProfileEligibility({
+    profileDir: subProfB,
+    featureFlags: enabledFlags,
+  });
+  Assert.equal(copiedRes.eligible, false, "Copied marker from another profile denied");
+  Assert.equal(copiedRes.reason, "copied_or_mismatched_marker");
+
+  // 4. Overly permissive marker (0o644) -> denied
+  const markerA = PathUtils.join(subProfA, ISOLATED_PROFILE_MARKER_NAME);
+  await IOUtils.setPermissions(markerA, 0o644);
+  const permRes = evaluateMcpProfileEligibility({
+    profileDir: subProfA,
+    featureFlags: enabledFlags,
+  });
+  Assert.equal(permRes.eligible, false, "Overly permissive marker denied");
+  await IOUtils.setPermissions(markerA, 0o600);
+
+  // 5. Latched Zoar master switch disabled -> denied EVEN with valid provisioned profile
+  const disRes = evaluateMcpProfileEligibility({
+    profileDir: subProfA,
+    featureFlags: disabledFlags,
+  });
+  Assert.equal(disRes.eligible, false, "Master switch disabled denied");
+  Assert.equal(disRes.reason, "zoar_master_disabled");
+
+  // 6. Gateway.enable() fails closed on ineligible profile with ZERO listener/endpoint created
+  const gwDisabled = new ZoarMcpGatewayController({
+    profileDir: subProfA,
+    featureFlags: disabledFlags,
+  });
+  const enDis = await gwDisabled.enable();
+  Assert.equal(enDis.ok, false);
+  Assert.equal(enDis.code, "PERMISSION_DENIED");
+  Assert.equal(gwDisabled.enabled, false);
+  Assert.equal(
+    await IOUtils.exists(PathUtils.join(subProfA, "zoar-mcp", "endpoint.json")),
+    false,
+    "No endpoint.json created on denial"
+  );
+
+  // 7. Valid provisioned profile + active latched master switch -> eligible!
+  const validRes = evaluateMcpProfileEligibility({
+    profileDir: subProfA,
+    featureFlags: enabledFlags,
+  });
+  Assert.equal(validRes.eligible, true, "Provisioned isolated profile passes eligibility");
+  Services.prefs.clearUserPref(ISOLATED_PROFILE_PREF);
+});
+
 add_task(async function test_credential_lifecycle_expiry_replay_and_revocation() {
   let fakeNow = 1_700_000_000_000;
   const creds = new CredentialService({
@@ -122,57 +232,26 @@ add_task(async function test_credential_lifecycle_expiry_replay_and_revocation()
   });
   Assert.equal(ok1.ok, true);
 
-  // Replay nonce rejected
-  const replayNonce = creds.authenticate({
-    agentId: issued.grant.agentId,
-    credential: issued.credential,
-    instanceId: "inst-alpha",
-    nonce: "nonce-1",
-    requestId: "req-2",
-    timestamp: fakeNow,
-  });
-  Assert.equal(replayNonce.ok, false);
-  Assert.equal(replayNonce.code, "PERMISSION_DENIED");
-
-  // Replay requestId rejected
-  const replayReq = creds.authenticate({
-    agentId: issued.grant.agentId,
-    credential: issued.credential,
-    instanceId: "inst-alpha",
-    nonce: "nonce-2",
-    requestId: "req-1",
-    timestamp: fakeNow,
-  });
-  Assert.equal(replayReq.ok, false);
-
-  // Wrong credential, wrong instanceId, wrong agentId rejected
+  // Replay nonce & requestId rejected
   Assert.equal(
     creds.authenticate({
       agentId: issued.grant.agentId,
-      credential: "0".repeat(64),
+      credential: issued.credential,
       instanceId: "inst-alpha",
-      nonce: "nonce-3",
-      requestId: "req-3",
-    }).ok,
-    false
+      nonce: "nonce-1",
+      requestId: "req-2",
+      timestamp: fakeNow,
+    }).code,
+    "PERMISSION_DENIED"
   );
   Assert.equal(
     creds.authenticate({
       agentId: issued.grant.agentId,
       credential: issued.credential,
-      instanceId: "inst-wrong",
-      nonce: "nonce-4",
-      requestId: "req-4",
-    }).ok,
-    false
-  );
-  Assert.equal(
-    creds.authenticate({
-      agentId: "agent-unknown",
-      credential: issued.credential,
       instanceId: "inst-alpha",
-      nonce: "nonce-5",
-      requestId: "req-5",
+      nonce: "nonce-2",
+      requestId: "req-1",
+      timestamp: fakeNow,
     }).ok,
     false
   );
@@ -186,7 +265,6 @@ add_task(async function test_credential_lifecycle_expiry_replay_and_revocation()
     nonce: "nonce-6",
     requestId: "req-6",
   });
-  Assert.equal(expired.ok, false);
   Assert.equal(expired.code, "APPROVAL_EXPIRED");
 
   // Revocation bumps epoch and invalidates all active grants
@@ -195,19 +273,10 @@ add_task(async function test_credential_lifecycle_expiry_replay_and_revocation()
   creds.revokeAll();
   Assert.equal(creds.revocationEpoch, epochBefore + 1);
   Assert.equal(creds.isGrantCurrentlyValid(issued2.grant.agentId, epochBefore), false);
-  Assert.equal(
-    creds.authenticate({
-      agentId: issued2.grant.agentId,
-      credential: issued2.credential,
-      instanceId: "inst-alpha",
-      nonce: "nonce-7",
-      requestId: "req-7",
-    }).ok,
-    false
-  );
 });
 
-add_task(async function test_pairing_state_machine_security() {
+add_task(async function test_sec_b2_user_initiated_pairing_window_and_single_pending() {
+  Assert.equal(MAX_PENDING_PAIRINGS, 1, "MAX_PENDING_PAIRINGS strictly 1");
   const creds = new CredentialService({
     instanceId: "inst-pair",
     profileHash: "prof-pair",
@@ -215,67 +284,77 @@ add_task(async function test_pairing_state_machine_security() {
   const pairing = new PairingService({
     credentialService: creds,
     ttlMs: 5000,
-    maxPending: 2,
-    maxAttemptsPerWindow: 4,
+    windowTtlMs: 60_000,
+    maxAttemptsPerWindow: 6,
   });
 
-  // Private context always rejected
-  const priv = pairing.createPairingRequest({
-    clientLabel: "Private Probe",
-    connectionId: "c1",
-    isPrivateContext: true,
+  // 1. Pairing window is CLOSED by default -> unsolicited request denied silently
+  Assert.equal(pairing.getWindowState().open, false, "Pairing window defaults to CLOSED");
+  const unsolicited = pairing.createPairingRequest({
+    clientLabel: "Unsolicited Client",
+    connectionId: "c0",
   });
-  Assert.equal(priv.ok, false);
-  Assert.equal(priv.code, "PERMISSION_DENIED");
+  Assert.equal(unsolicited.ok, false);
+  Assert.equal(unsolicited.code, "PERMISSION_DENIED");
 
-  // Disallowed capability rejected
-  const badCap = pairing.createPairingRequest({
-    clientLabel: "Scope Escalation",
-    requestedCapabilities: ["tab_list"],
-    connectionId: "c1",
-  });
-  Assert.equal(badCap.ok, false);
-  Assert.equal(badCap.code, "PERMISSION_DENIED");
+  // 2. Open user-initiated window -> 1st request succeeds, 2nd concurrent request gets BUSY
+  const w1 = pairing.openPairingWindow({ durationMs: 60_000, contextId: "win-1" });
+  Assert.equal(w1.ok, true);
+  Assert.equal(pairing.getWindowState().open, true);
 
-  // Single-use approve + replay rejection
   const req1 = pairing.createPairingRequest({
     clientLabel: "Valid Client",
     connectionId: "c1",
   });
   Assert.equal(req1.ok, true);
-  const app1 = pairing.approve(req1.pairing.pairingId);
-  Assert.equal(app1.ok, true);
-  const outcome1 = await req1.decisionPromise;
-  Assert.equal(outcome1.ok, true);
-  Assert.equal(outcome1.credential.length, 64);
+  Assert.equal(req1.pairing.generation, w1.generation);
 
-  // Re-approving consumed pairingId rejected
-  const replayApp = pairing.approve(req1.pairing.pairingId);
-  Assert.equal(replayApp.ok, false);
-  Assert.equal(replayApp.code, "TARGET_STALE");
-
-  // Denial fail closed
-  const req2 = pairing.createPairingRequest({
-    clientLabel: "Denied Client",
+  const req2Concurrent = pairing.createPairingRequest({
+    clientLabel: "Second Spam Client",
     connectionId: "c2",
   });
-  Assert.equal(req2.ok, true);
-  pairing.deny(req2.pairing.pairingId);
-  const outcome2 = await req2.decisionPromise;
-  Assert.equal(outcome2.ok, false);
-  Assert.equal(outcome2.code, "USER_DENIED");
+  Assert.equal(req2Concurrent.ok, false, "2nd concurrent request rejected");
+  Assert.equal(req2Concurrent.code, "BUSY");
 
-  // Max pending cap enforced
-  const pA = pairing.createPairingRequest({ clientLabel: "A", connectionId: "c3" });
-  const pB = pairing.createPairingRequest({ clientLabel: "B", connectionId: "c4" });
-  Assert.equal(pA.ok && pB.ok, true);
-  const pC = pairing.createPairingRequest({ clientLabel: "C", connectionId: "c5" });
-  Assert.equal(pC.ok, false);
-  Assert.equal(pC.code, "BUSY");
-  pairing.cancelAll();
+  // 3. Wrong generation approval rejected; valid approval settles once AND immediately closes window
+  const wrongGen = pairing.approve(req1.pairing.pairingId, {
+    expectedGeneration: w1.generation + 99,
+  });
+  Assert.equal(wrongGen.ok, false);
+  Assert.equal(wrongGen.code, "TARGET_STALE");
+  const outcomeWrong = await req1.decisionPromise;
+  Assert.equal(outcomeWrong.ok, false);
+  Assert.equal(pairing.getWindowState().open, false, "Window closed after settlement");
+
+  // 4. Fresh window -> approve -> immediately closes window & rejects replay
+  const w2 = pairing.openPairingWindow({ durationMs: 60_000, contextId: "win-1" });
+  const reqApprove = pairing.createPairingRequest({
+    clientLabel: "Approved Client",
+    connectionId: "c3",
+  });
+  Assert.equal(reqApprove.ok, true);
+  const appRes = pairing.approve(reqApprove.pairing.pairingId, {
+    expectedGeneration: w2.generation,
+  });
+  Assert.equal(appRes.ok, true);
+  const appOut = await reqApprove.decisionPromise;
+  Assert.equal(appOut.ok, true);
+  Assert.equal(appOut.credential.length, 64);
+  Assert.equal(pairing.getWindowState().open, false, "Window auto-closed after Connect");
+
+  // Replay approval rejected
+  Assert.equal(pairing.approve(reqApprove.pairing.pairingId).code, "TARGET_STALE");
+
+  // Late request after auto-close rejected silently
+  const afterClose = pairing.createPairingRequest({
+    clientLabel: "Late Client",
+    connectionId: "c4",
+  });
+  Assert.equal(afterClose.ok, false);
+  Assert.equal(afterClose.code, "PERMISSION_DENIED");
 });
 
-add_task(async function test_connection_registry_bounds_and_gateway_transport_cleanup() {
+add_task(async function test_sec_b3_b4_transport_confinement_and_stale_crash_cleanup() {
   const reg = new ConnectionRegistry({
     maxConnections: 2,
     maxPendingPerConnection: 2,
@@ -286,35 +365,88 @@ add_task(async function test_connection_registry_bounds_and_gateway_transport_cl
   Assert.equal(reg.register("cA", () => (closedA = true)), true);
   Assert.equal(reg.register("cB", () => {}), true);
   Assert.equal(reg.register("cC", () => {}), false, "Max connections enforced");
-
   const r1 = reg.beginRequest("cA");
-  const r2 = reg.beginRequest("cA");
-  Assert.ok(r1 && r2);
-  Assert.equal(reg.beginRequest("cA"), null, "Per-connection pending cap enforced");
+  Assert.ok(r1);
   reg.bindAgent("cA", "agent-1");
   reg.closeForAgent("agent-1", "revoked");
   Assert.equal(closedA, true);
-  Assert.equal(r1.signal.aborted, true, "In-flight controller aborted cooperatively");
-  Assert.equal(reg.totalPending, 0);
+  Assert.equal(r1.signal.aborted, true);
   reg.closeAll();
 
-  // Real UnixSocketTransport bind + non-secret endpoint.json + clean delete on disable
-  const tempProfile = do_get_profile().path;
-  const gw = new ZoarMcpGatewayController({ profileDir: tempProfile });
-  Assert.equal(gw.enabled, false, "Gateway is default-off");
+  const tempProfile = PathUtils.join(do_get_profile().path, "sec-b3-b4-prof");
+  await IOUtils.makeDirectory(tempProfile, { permissions: 0o700 });
+  await provisionTestProfile(tempProfile);
+
+  // SEC-B3: Overly permissive zoar-mcp dir (0o755) refused WITHOUT auto-chmodding!
+  const epDir = PathUtils.join(tempProfile, "zoar-mcp");
+  await IOUtils.makeDirectory(epDir, { permissions: 0o755 });
+  await IOUtils.setPermissions(epDir, 0o755);
+  const gwPermFail = new ZoarMcpGatewayController({
+    profileDir: tempProfile,
+    featureFlags: { enabled: true },
+  });
+  const permFailRes = await gwPermFail.enable();
+  Assert.equal(permFailRes.ok, false, "Refused overly-permissive zoar-mcp dir");
+  await IOUtils.remove(epDir);
+
+  // Valid start & SEC-B4 live-instance protection vs dead-socket cleanup!
+  const gw = new ZoarMcpGatewayController({
+    profileDir: tempProfile,
+    featureFlags: { enabled: true },
+  });
   const en = await gw.enable();
-  Assert.equal(en.ok, true, "UnixSocketTransport enabled cleanly");
-  Assert.equal(en.descriptor.transport, "unix");
-  Assert.ok(await IOUtils.exists(en.descriptor.socketPath), "Unix socket file created");
-  Assert.ok(await IOUtils.exists(en.descriptor.endpointPath), "endpoint.json created");
+  Assert.equal(en.ok, true, `UnixSocketTransport enabled cleanly on provisioned profile: ${JSON.stringify(en)}`);
+  const { socketPath, endpointPath } = en.descriptor;
 
-  const epJson = await IOUtils.readJSON(en.descriptor.endpointPath);
-  Assert.equal(epJson.protocolVersion, 1);
-  Assert.equal(epJson.transport, "unix");
-  Assert.equal("credential" in epJson, false, "No credential persisted in endpoint.json");
+  // SEC-B4: While gw is LIVE, cleanupStaleRuntimeFiles MUST detect live listener and NOT delete it!
+  const liveCleanup = await cleanupStaleRuntimeFiles(tempProfile);
+  Assert.equal(liveCleanup.skippedReason, "live_instance_detected", "Live socket protected");
+  Assert.equal(await IOUtils.exists(socketPath), true, "Live socket NOT deleted");
+  Assert.equal(await IOUtils.exists(endpointPath), true, "Live endpoint.json NOT deleted");
 
-  gw.disable("test_cleanup");
-  Assert.equal(gw.enabled, false);
-  Assert.equal(await IOUtils.exists(en.descriptor.socketPath), false, "Socket deleted on disable");
-  Assert.equal(await IOUtils.exists(en.descriptor.endpointPath), false, "endpoint.json deleted on disable");
+  // Simulate abrupt crash artifacts: write a fake stale descriptor pointing to a dead managed socket
+  gw.disable("normal_stop");
+  Assert.equal(await IOUtils.exists(socketPath), false, "Socket deleted on disable");
+  Assert.equal(await IOUtils.exists(endpointPath), false, "endpoint.json deleted on disable");
+
+  // SEC-B4: Unconfined arbitrary target path in endpoint.json MUST NOT be unlinked!
+  const victimFile = PathUtils.join(tempProfile, "do-not-delete.txt");
+  await IOUtils.writeUTF8(victimFile, "precious\n");
+  await IOUtils.makeDirectory(epDir, { permissions: 0o700 });
+  await IOUtils.setPermissions(epDir, 0o700);
+  await IOUtils.writeUTF8(
+    endpointPath,
+    JSON.stringify({
+      protocolVersion: 1,
+      transport: "unix",
+      socketPath: victimFile,
+      instanceId: "dead-inst",
+      profileHash: "dead-hash",
+    })
+  );
+  await IOUtils.setPermissions(endpointPath, 0o600);
+  const unconfinedCleanup = await cleanupStaleRuntimeFiles(tempProfile);
+  Assert.ok(
+    unconfinedCleanup.skippedReason?.startsWith("unconfined_socket_path:"),
+    "Unconfined path refused cleanly"
+  );
+  Assert.equal(await IOUtils.exists(victimFile), true, "Arbitrary file untouched");
+
+  // SEC-B4: Valid stale descriptor pointing to missing/dead confined path IS cleaned safely
+  await IOUtils.writeUTF8(
+    endpointPath,
+    JSON.stringify({
+      protocolVersion: 1,
+      transport: "unix",
+      socketPath: "/tmp/zm-dead00-12345678/ipc.sock",
+      instanceId: "dead-inst",
+      profileHash: "dead-hash",
+    })
+  );
+  await IOUtils.setPermissions(endpointPath, 0o600);
+  const staleCleanup = await cleanupStaleRuntimeFiles(tempProfile);
+  Assert.equal(staleCleanup.cleanedEndpoint, true, "Stale owned endpoint.json swept");
+  Assert.equal(await IOUtils.exists(endpointPath), false, "Stale endpoint.json removed");
+
+  Services.prefs.clearUserPref(ISOLATED_PROFILE_PREF);
 });

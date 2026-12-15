@@ -54,7 +54,11 @@ export function showPairingDialog(win, pairing, { onApprove, onCancel }) {
   const previouslyFocused = doc.activeElement;
 
   const existing = doc.getElementById("zoar-mcp-pairing-backdrop");
-  existing?.remove();
+  if (existing) {
+    // SEC-B2: Never overwrite an active confirmation dialog; fail closed.
+    onCancel();
+    return () => {};
+  }
 
   const lifetime = new win.AbortController();
   const { signal } = lifetime;
@@ -101,7 +105,21 @@ export function showPairingDialog(win, pairing, { onApprove, onCancel }) {
     "zoar-mcp-pairing-client-value"
   );
   addRow("zoar-mcp-pairing-access-label", null, "zoar-mcp-pairing-access-value");
-  addRow("zoar-mcp-pairing-env-label", null, "zoar-mcp-pairing-env-value");
+  if (pairing.environmentLabel) {
+    addRow(
+      "zoar-mcp-pairing-env-label",
+      pairing.environmentLabel,
+      null,
+      "zoar-mcp-pairing-env-value"
+    );
+  } else {
+    addRow(
+      "zoar-mcp-pairing-env-label",
+      null,
+      "zoar-mcp-pairing-env-value",
+      "zoar-mcp-pairing-env-value"
+    );
+  }
 
   const explain = el(
     doc,

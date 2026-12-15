@@ -13,6 +13,8 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+  ZoarMcpGateway:
+    "moz-src:///browser/components/zoar/mcp/ZoarMcpGateway.sys.mjs",
 });
 
 export class ZoarWindowLifecycle {
@@ -32,6 +34,11 @@ export class ZoarWindowLifecycle {
     // Register about:zoar-settings even when zoar.enabled=false so users can
     // always reach Zoar Focus Settings & Recovery cleanly.
     ensureZoarAboutSettingsRegistered();
+    // SEC-B4: Safely sweep any dead SIGKILL MCP runtime files once per startup
+    // while strictly keeping the bridge default-off.
+    if (window?.docShell && !lazy.PrivateBrowsingUtils.isWindowPrivate(window)) {
+      void lazy.ZoarMcpGateway.cleanupStaleOnStartup();
+    }
     if (window.closed || !window.gBrowser || this.#windows.has(window)) {
       return;
     }

@@ -6,16 +6,19 @@
 ## 1. Selected Transport (Linux PoC)
 
 - **Transport:** Unix Domain Socket (`nsIServerSocket.initWithFilename` on Firefox ESR 153.9.0; `node:net.createConnection({ path })` on Node.js sidecar).
-- **Filesystem Protection:** Socket created with mode `0o600` inside a private `0o700` non-symlink runtime directory (path guaranteed `<= 96` bytes to stay below Linux's 108-byte `sun_path` limit).
+- **Filesystem Protection (`SEC-B3`):** Socket created with mode `0o600` inside an exclusively created (`IOUtils.createUniqueDirectory`) private `0o700` non-symlink `zm-*` runtime directory under verified `$XDG_RUNTIME_DIR` or sticky `/tmp` (path guaranteed `<= 96` bytes below Linux's 108-byte `sun_path` limit). Both producer (`PosixPathSafety.sys.mjs`) and consumer (`src/client/endpoint.ts`) verify owner UID, restrictive mode (`mode & 0o077 === 0`), non-symlink status across leaf and relevant ancestors, and strict path confinement without auto-chmodding foreign files.
+- **Profile Isolation Gate (`SEC-B1`):** Parent process (`ProfileEligibility.sys.mjs`) refuses to enable IPC unless latched `zoar.enabled === true`, non-private context, non-default profile, `zoar.mcp.isolatedTestProfile === true` (default `false`), and a valid `0o600` non-symlink `<profile>/zoar-mcp-isolated.json` bound to that exact canonical profile path exist.
+- **Startup Stale Cleanup (`SEC-B4`):** On startup, dead `SIGKILL` crash artifacts inside managed paths are safely removed after verifying ownership, confinement, and socket liveness via `nsISocketTransportService` (never unlinking a live instance's socket or arbitrary/symlink targets), while always remaining default-off.
 - **Zero Network Exposure:** No TCP/UDP port, no HTTP server, no LAN exposure, no remote debugging / Marionette.
-- **Discovery Descriptor:** Non-secret `<isolated-profile>/zoar-mcp/endpoint.json` (`0o600`, atomic write, deleted synchronously on disable/shutdown):
+- **Discovery Descriptor:** Non-secret `<isolated-profile>/zoar-mcp/endpoint.json` (`0o600`, written via exclusive temp file + atomic move, deleted synchronously on disable/shutdown):
   ```json
   {
     "protocolVersion": 1,
     "transport": "unix",
     "socketPath": "/tmp/zm-<hash>/ipc.sock",
     "instanceId": "zoar-inst-<random>",
-    "profileHash": "<sha256-prefix>"
+    "profileHash": "<sha256-prefix>",
+    "pid": 12345
   }
   ```
   **Never contains credentials or secrets.**
@@ -48,10 +51,12 @@ Request:
   "instanceId": "zoar-inst-..."
 }
 ```
-- Triggers native trusted-chrome dialog (**Connect an agent.**) on a non-private Zoar window.
-- Single-use, 60 s TTL, rate-limited (10/min), max 2 pending requests, rejected in Private Browsing.
-- Approval returns ephemeral 256-bit CSPRNG `credential` strictly over the local Unix socket (held in memory only by the sidecar; never persisted or logged).
-- Cancel / Escape / window close / timeout fails closed with `USER_DENIED` or `APPROVAL_EXPIRED`.
+- **User-Initiated Bounded Pairing Window (`SEC-B2` / `SEC-B5`):** Pairing window defaults to **CLOSED** even when IPC is enabled. Unsolicited `pair.request` calls fail closed silently with `PERMISSION_DENIED` and zero modal popups.
+- Only when the user explicitly clicks **Pair an agent** in `about:zoar-settings#general` inside a trusted non-private window does a 60-second single-use pairing window open, bound to that exact originating window and monotonic `generation`.
+- Strict `MAX_PENDING_PAIRINGS = 1`: a second concurrent `pair.request` receives `BUSY` without replacing or disturbing the active confirmation dialog.
+- Rate-limited (`10/min`), rejected in Private Browsing; if the originating window closes or a Private Browsing window takes foreground, the pairing window closes immediately with zero fallback to background windows.
+- Approval returns ephemeral 256-bit CSPRNG `credential` strictly over the local Unix socket (held in memory only by the sidecar; never persisted or logged) and immediately closes the pairing window.
+- Cancel / Escape / window close / private foreground / timeout / disable fails closed and settles the pending request exactly once.
 
 ### `connection.status` · `connection.ping` · `connection.disconnect`
 Request:

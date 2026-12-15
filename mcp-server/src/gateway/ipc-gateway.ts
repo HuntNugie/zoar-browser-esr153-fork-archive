@@ -11,7 +11,10 @@
  */
 
 import { ZoarMcpError } from "../errors/codes.js";
-import { loadIpcEndpointDescriptor } from "../client/endpoint.js";
+import {
+  loadIpcEndpointDescriptor,
+  validateManagedSocketPath,
+} from "../client/endpoint.js";
 import { ZoarIpcClient } from "../client/ipc-client.js";
 import type {
   FolderListInput,
@@ -81,8 +84,9 @@ export class IpcZoarGateway implements ZoarGateway {
       });
       return this.#client;
     }
+    const verifiedSocket = validateManagedSocketPath(this.#options.socketPath!);
     this.#client = new ZoarIpcClient({
-      socketPath: this.#options.socketPath!,
+      socketPath: verifiedSocket,
       expectedInstanceId: this.#options.instanceId ?? null,
     });
     return this.#client;
