@@ -9,6 +9,10 @@ import {
 
 import { OverlayCoordinator } from "moz-src:///browser/components/zoar/ui/chrome/NativeOverlay.sys.mjs";
 import { ZoarTabStrip } from "moz-src:///browser/components/zoar/ui/chrome/ZoarTabStrip.sys.mjs";
+import {
+  BOOKMARKS_VISIBILITY_PREF,
+  syncZoarBookmarksVisibility,
+} from "moz-src:///browser/components/zoar/ui/chrome/ZoarEarlyChrome.sys.mjs";
 import { CommandCenterController } from "moz-src:///browser/components/zoar/ui/command-center/CommandCenterController.sys.mjs";
 import { DynamicDockController } from "moz-src:///browser/components/zoar/ui/navigation/DynamicDockController.sys.mjs";
 import { RadialSwitcherController } from "moz-src:///browser/components/zoar/ui/navigation/RadialSwitcherController.sys.mjs";
@@ -27,17 +31,22 @@ import {
   ZOAR_THEME_IDS,
 } from "moz-src:///browser/components/zoar/ZoarTheme.sys.mjs";
 
-const MARKER = "data-zoar-chrome";
 const TOKEN_STYLESHEET = "chrome://browser/content/zoar/tokens.css";
-const NAV_STYLESHEETS = [
+const ATLAS_STYLESHEETS = [
   "chrome://browser/content/zoar/icons.css",
   "chrome://browser/content/zoar/tab-atlas.css",
+];
+const NAV_STYLESHEETS = [
+  ...ATLAS_STYLESHEETS,
   "chrome://browser/content/zoar/dynamic-dock.css",
   "chrome://browser/content/zoar/radial-switcher.css",
 ];
 const ISLAND_STYLESHEETS = [
   "chrome://browser/content/zoar/chrome.css",
   "chrome://browser/content/zoar/flex-island.css",
+];
+const NORMAL_ISLAND_STYLESHEETS = [
+  ...ISLAND_STYLESHEETS,
   "chrome://browser/content/zoar/command-center.css",
 ];
 const SUSPEND_ATTRIBUTES = [
@@ -57,6 +66,8 @@ export class ZoarChromeController {
   #islandLifetime;
   #keysetLifetime;
   #repository;
+  #isPrivate;
+  #marker;
   #commands;
   #overlays;
   #atlas;
@@ -75,8 +86,17 @@ export class ZoarChromeController {
   #islandSheets = [];
   #cleanup = [];
 
-  constructor(window, repository, signal, commands, earlyChrome = null) {
+  constructor(
+    window,
+    repository,
+    signal,
+    commands,
+    earlyChrome = null,
+    { isPrivate = false } = {}
+  ) {
     this.#window = window;
+    this.#isPrivate = isPrivate;
+    this.#marker = isPrivate ? "data-zoar-private-chrome" : "data-zoar-chrome";
     this.#repository = repository;
     this.#signal = signal;
     this.#commands = commands;
@@ -114,7 +134,8 @@ export class ZoarChromeController {
     if (
       document.documentURI !== "chrome://browser/content/browser.xhtml" ||
       this.#root.hasAttribute("taskbartab") ||
-      (this.#toolbox?.hasAttribute(MARKER) && !this.#earlyChrome?.ownsMarker) ||
+      (this.#toolbox?.hasAttribute(this.#marker) &&
+        !this.#earlyChrome?.ownsMarker) ||
       this.#navBar?.parentElement !== this.#toolbox ||
       !document.getElementById("TabsToolbar") ||
       !win.gURLBar ||
@@ -155,7 +176,18 @@ export class ZoarChromeController {
         Services.prefs.removeObserver(THEME_PREF, this.#update)
       );
       this.#cleanup.push(observeZoarPreferences(this.#update));
-      this.#cleanup.push(this.#repository.subscribe(this.#update));
+      const updateBookmarks = () => {
+        if (this.#islandMounted) {
+          syncZoarBookmarksVisibility(this.#toolbox);
+        }
+      };
+      Services.prefs.addObserver(BOOKMARKS_VISIBILITY_PREF, updateBookmarks);
+      this.#cleanup.push(() =>
+        Services.prefs.removeObserver(BOOKMARKS_VISIBILITY_PREF, updateBookmarks)
+      );
+      if (this.#repository) {
+        this.#cleanup.push(this.#repository.subscribe(this.#update));
+      }
       if (this.#commands) {
         this.#cleanup.push(this.#commands.subscribe(this.#syncNavigation));
       }
@@ -175,7 +207,7 @@ export class ZoarChromeController {
       return;
     }
     try {
-      const { health } = this.#repository.getSnapshot();
+      const health = this.#repository?.getSnapshot().health;
       const nav = resolveNavigationState();
       const themeId = Services.prefs.getStringPref(
         THEME_PREF,
@@ -188,7 +220,7 @@ export class ZoarChromeController {
         !this.#accessibilityColors.matches &&
         !SUSPEND_ATTRIBUTES.some(attr => this.#root.hasAttribute(attr)) &&
         SUPPORTED_THEME_IDS.has(themeId) &&
-        nav.effective.anyCustomUi;
+        (this.#isPrivate ? nav.effective.flexIsland : nav.effective.anyCustomUi);
 
       if (
         health === "loading" &&
@@ -201,7 +233,8 @@ export class ZoarChromeController {
       }
 
       const canPresent =
-        (health === "ready" || health === "recovered") && uiEligible;
+        (this.#isPrivate || health === "ready" || health === "recovered") &&
+        uiEligible;
 
       if (!canPresent) {
         this.#unmountAll();
@@ -218,7 +251,7 @@ export class ZoarChromeController {
         this.#unmountIsland();
       }
       this.#syncNavigation();
-      if (!this.#commands) {
+      if (!this.#commands && !this.#isPrivate) {
         this.#releaseEarlyChrome();
       }
     } catch (error) {
@@ -255,7 +288,8 @@ export class ZoarChromeController {
     if (withIsland) {
       this.#mountIsland();
     }
-    for (const uri of NAV_STYLESHEETS) {
+    const sheets = this.#isPrivate ? ATLAS_STYLESHEETS : NAV_STYLESHEETS;
+    for (const uri of sheets) {
       this.#baseSheets.push(uri);
       this.loadStyleSheet(uri);
     }
@@ -264,15 +298,19 @@ export class ZoarChromeController {
 
   #mountIsland() {
     const adoptedMarker = this.#earlyChrome?.ownsMarker ?? false;
-    if (this.#toolbox.hasAttribute(MARKER) && !adoptedMarker) {
+    if (this.#toolbox.hasAttribute(this.#marker) && !adoptedMarker) {
       throw new Error("Zoar chrome marker is already in use");
     }
-    for (const uri of ISLAND_STYLESHEETS) {
+    const sheets = this.#isPrivate
+      ? ISLAND_STYLESHEETS
+      : NORMAL_ISLAND_STYLESHEETS;
+    for (const uri of sheets) {
       this.#islandSheets.push(uri);
       this.loadStyleSheet(uri);
     }
     this.#earlyChrome?.claimMarker();
-    this.#toolbox.setAttribute(MARKER, "");
+    this.#toolbox.setAttribute(this.#marker, "");
+    syncZoarBookmarksVisibility(this.#toolbox);
     this.#islandMounted = true;
 
     const style = this.#window.getComputedStyle(this.#navBar);
@@ -361,24 +399,25 @@ export class ZoarChromeController {
     this.#islandSurface?.remove();
     this.#islandSurface = null;
     if (this.#islandMounted) {
-      this.#toolbox?.removeAttribute(MARKER);
+      this.#toolbox?.removeAttribute(this.#marker);
+      this.#toolbox?.removeAttribute("data-zoar-show-bookmarks");
       this.#islandMounted = false;
     }
     this.#removeStyleSheets(this.#islandSheets);
   }
 
   #syncNavigation = () => {
-    if (!this.#baseMounted || !this.#commands) {
+    if (!this.#baseMounted || (!this.#commands && !this.#isPrivate)) {
       return;
     }
     try {
-      const snapshot = this.#commands.getSnapshot();
-      if (!snapshot || snapshot.health === "loading") {
+      const snapshot = this.#commands?.getSnapshot();
+      if (!this.#isPrivate && (!snapshot || snapshot.health === "loading")) {
         // Wait for the initial ZoarCommands snapshot before releasing early
         // pre-first-paint atlas/tab-strip state to avoid a 1-frame flash.
         return;
       }
-      if (!canShowAtlas(snapshot)) {
+      if (!this.#isPrivate && !canShowAtlas(snapshot)) {
         this.#unmountNavigation();
         this.#releaseEarlyChrome();
         return;
@@ -416,6 +455,12 @@ export class ZoarChromeController {
           console.warn("Zoar could not release the Tab Atlas", error);
         }
         this.#atlas = null;
+      }
+
+      if (this.#isPrivate) {
+        this.#refreshTabStrip(nav.effective.zeroTab);
+        this.#releaseEarlyChrome();
+        return;
       }
 
       // Dynamic Dock
@@ -480,11 +525,7 @@ export class ZoarChromeController {
       }
 
       // Tab strip & AppMenu controls (automatically yields to native strip when zeroTab is off or blocked)
-      this.#earlyChrome?.claimStripHidden();
-      if (!this.#tabStrip.mounted) {
-        this.#tabStrip.mount();
-      }
-      this.#tabStrip.refresh(nav.effective.zeroTab);
+      this.#refreshTabStrip(nav.effective.zeroTab);
 
       // Unified native <keyset id="zoar-keyset"> for active Zoar shortcuts
       this.#syncKeyset();
@@ -493,6 +534,14 @@ export class ZoarChromeController {
       this.#fallback(error);
     }
   };
+
+  #refreshTabStrip(allowZeroTab) {
+    if (!this.#tabStrip.mounted) {
+      this.#tabStrip.mount();
+    }
+    this.#tabStrip.refresh(allowZeroTab);
+    this.#earlyChrome?.claimStripHidden();
+  }
 
   #syncKeyset() {
     this.#keysetLifetime?.abort();

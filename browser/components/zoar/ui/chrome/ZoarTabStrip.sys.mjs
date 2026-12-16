@@ -117,10 +117,12 @@ export class ZoarTabStrip {
     });
     this.#downloads.setAttribute("closemenu", "none");
     doc.l10n.setAttributes(this.#downloads, "zoar-open-download-panel");
-    this.#profiles = add("zoar-manage-profiles", newTab, () => {
-      win.openTrustedLinkIn("about:profiles", "tab");
-    });
-    doc.l10n.setAttributes(this.#profiles, "zoar-manage-profiles");
+    if (this.#commands) {
+      this.#profiles = add("zoar-manage-profiles", newTab, () => {
+        win.openTrustedLinkIn("about:profiles", "tab");
+      });
+      doc.l10n.setAttributes(this.#profiles, "zoar-manage-profiles");
+    }
 
     win.addEventListener("resize", update, { signal });
     for (const event of NATIVE_TAB_EVENTS) {
@@ -162,7 +164,12 @@ export class ZoarTabStrip {
     }
     const nativeTabs = win.gBrowser.openTabs;
     const browserArea = doc.getElementById("browser");
-    const snapshot = this.#commands.getSnapshot();
+    const snapshot = this.#commands?.getSnapshot();
+    const unavailableInAtlas = this.#commands
+      ? !snapshot?.tabs.length ||
+        snapshot.tabs.length !== nativeTabs.length ||
+        snapshot.tabs.some(tab => !tab.persistentId || !tab.membership)
+      : !nativeTabs.length;
     const visible = button => {
       const rect = button.getBoundingClientRect();
       return (
@@ -187,9 +194,7 @@ export class ZoarTabStrip {
       Services.prefs.getBoolPref(VERTICAL_TABS_PREF, false) ||
       !browserArea ||
       browserArea.clientHeight < 160 ||
-      !snapshot?.tabs.length ||
-      snapshot.tabs.length !== nativeTabs.length ||
-      snapshot.tabs.some(tab => !tab.persistentId || !tab.membership) ||
+      unavailableInAtlas ||
       nativeTabs.some(
         tab => tab.hidden || tab.group || tab.splitview || tab.userContextId
       ) ||

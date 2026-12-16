@@ -2,6 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#navigator-toolbox[data-zoar-tab-strip-hidden]:not([data-zoar-show-bookmarks])
+  > #PersonalToolbar:not(:has(#PlacesToolbarItems > :is(toolbarbutton, toolbarseparator),
+                             > :is(toolbarbutton, toolbaritem):not(#personal-bookmarks, [hidden]))) {
+  display: none;
+}
+
 @media (forced-colors: none) and (prefers-contrast: no-preference) {
   :root:not([inFullscreen], [inDOMFullscreen], [customizing], [theme-image-in-toolbox]) #navigator-toolbox[data-zoar-chrome] {
     --chrome-content-separator-color: var(--zoar-chrome-divider);
@@ -63,17 +69,26 @@
           0 1px 6px #06030d66;
       }
 
-      .private-browsing-indicator-with-label {
-        background-color: var(--zoar-private-surface);
-        border: 1px solid color-mix(in srgb, var(--zoar-color-primary) 42%, transparent);
-        border-radius: var(--zoar-radius-pill);
-        padding-inline: 10px;
-        padding-block: 3px;
-        margin-inline: 8px;
-        color: var(--zoar-color-lavender);
-        font-weight: var(--zoar-font-weight-label);
-        font-size: 12px;
-        gap: 6px;
+    }
+
+    > :is(#TabsToolbar, #nav-bar) > .private-browsing-indicator-with-label {
+      background-color: var(--zoar-private-surface);
+      border: 1px solid color-mix(in srgb, var(--zoar-color-primary) 42%, transparent);
+      border-radius: var(--zoar-radius-pill);
+      padding: 3px 8px;
+      color: var(--zoar-color-lavender);
+      font-weight: var(--zoar-font-weight-label);
+      font-size: 12px;
+      gap: 6px;
+    }
+
+    &[data-zoar-tab-strip-hidden] > #nav-bar > .private-browsing-indicator-with-label
+      > .private-browsing-indicator-label {
+      display: block;
+
+      @media (max-width: 760px) {
+        position: absolute;
+        clip-path: inset(50%);
       }
     }
 

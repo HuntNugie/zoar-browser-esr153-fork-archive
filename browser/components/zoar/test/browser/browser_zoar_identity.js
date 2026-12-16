@@ -96,7 +96,10 @@ add_task(async function test_private_browsing_zoar_visual_identity_and_isolation
     "No WorkspaceRepository in PB"
   );
   Assert.equal(ZoarWindow.getCommands(priv), null, "No ZoarCommands in PB");
-  Assert.ok(!doc.getElementById("zoar-atlas-button"), "No Tab Atlas button in PB");
+  Assert.ok(
+    doc.getElementById("zoar-atlas-button"),
+    "Private tab navigation remains available without the workspace engine"
+  );
   Assert.equal(
     SessionStore.getCustomTabValue(priv.gBrowser.selectedTab, "zoar.tab.v1"),
     "",
@@ -154,6 +157,63 @@ add_task(async function test_private_browsing_zoar_visual_identity_and_isolation
 
   await BrowserTestUtils.closeWindow(priv);
   await SimpleTest.promiseFocus(window);
+});
+
+add_task(async function test_private_zero_tab_layout_and_native_navigation() {
+  const priv = await BrowserTestUtils.openNewBrowserWindow({
+    private: true,
+    waitForTabURL: "about:privatebrowsing",
+  });
+  try {
+    const doc = priv.document;
+    const nav = doc.getElementById("nav-bar");
+    const button = doc.getElementById("zoar-atlas-button");
+    const getAtlas = () => doc.querySelector("[data-atlas-private]");
+    await SimpleTest.promiseFocus(priv);
+    await TestUtils.waitForCondition(() =>
+      nav.parentElement.hasAttribute("data-zoar-tab-strip-hidden")
+    );
+    const indicator = nav.querySelector(".private-browsing-indicator-with-label");
+    const strip = doc.getElementById("TabsToolbar");
+    const bookmarks = doc.getElementById("PersonalToolbar");
+    Assert.equal(strip.getBoundingClientRect().height, 0, "No physical tab row");
+    Assert.equal(bookmarks.getBoundingClientRect().height, 0, "No empty bookmark row");
+    Assert.greater(indicator.getBoundingClientRect().width, 0, "Native private indicator remains visible");
+    Assert.ok(nav.contains(button) && nav.contains(priv.gURLBar), "Atlas and address bar share the navigation row");
+
+    const pending = priv.gBrowser.addWebTab("https://example.invalid/", {
+      createLazyBrowser: true,
+      lazyTabTitle: "Private pending tab",
+    });
+    button.doCommand();
+    const atlas = await TestUtils.waitForCondition(getAtlas, "Private Atlas opens");
+    const cards = [...atlas.querySelectorAll(".zoar-atlas-card")];
+    Assert.equal(cards.length, priv.gBrowser.openTabs.length, "Only this private window is projected");
+    Assert.ok(!atlas.querySelector("[data-atlas-edit]"), "The private view has no workspace editor");
+    Assert.ok(!pending.linkedPanel, "Rendering the private Atlas does not restore a pending tab");
+
+    EventUtils.synthesizeKey("KEY_Escape", {}, priv);
+    Assert.ok(!getAtlas(), "Escape closes the private Atlas");
+    Assert.equal(doc.activeElement, button, "Escape restores the toolbar focus");
+    button.doCommand();
+    const opened = await TestUtils.waitForCondition(getAtlas, "Private Atlas can reopen");
+    const target = [...opened.querySelectorAll(".zoar-atlas-card")].find(
+      card => card.textContent.includes("Private pending tab")
+    );
+    target.focus();
+    Assert.equal(doc.activeElement, target, "The private tab card can take keyboard focus");
+    EventUtils.synthesizeKey("KEY_Enter", {}, priv);
+    await TestUtils.waitForCondition(
+      () => priv.gBrowser.selectedTab === pending,
+      "Enter selects the pending private native tab"
+    );
+    Assert.ok(!getAtlas(), "Selecting a native tab closes the private overlay");
+    Assert.equal(SessionStore.getCustomTabValue(pending, "zoar.tab.v1"), "");
+    Assert.equal(ZoarWindow.getCommands(priv), null);
+  } finally {
+    await BrowserTestUtils.closeWindow(priv);
+    await SimpleTest.promiseFocus(window);
+  }
 });
 
 add_task(async function test_account_promo_does_not_hide_native_account_status() {

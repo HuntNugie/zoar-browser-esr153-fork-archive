@@ -199,8 +199,8 @@ add_task(async function test_native_modes_are_scoped_to_the_affected_window() {
   const privateWin = await openWindow({ private: true });
   await waitForStrip(win, true);
   await waitForStrip(other, true);
-  await waitForStrip(privateWin, false);
-  Assert.ok(!privateWin.document.getElementById("zoar-atlas-button"));
+  await waitForStrip(privateWin, true);
+  Assert.ok(privateWin.document.getElementById("zoar-atlas-button"));
   const gb = win.gBrowser;
   const first = gb.selectedTab;
   const second = BrowserTestUtils.addTab(gb, "about:blank");

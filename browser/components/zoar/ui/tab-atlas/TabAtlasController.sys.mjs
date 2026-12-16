@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import {
+  PrivateTabAtlasView,
   TabAtlasView,
   removeClosingAtlasPanel,
 } from "moz-src:///browser/components/zoar/ui/tab-atlas/TabAtlasView.sys.mjs";
@@ -12,7 +13,10 @@ import {
   SPATIAL_NARROW_BREAKPOINT,
   stepSpatialPosition,
 } from "moz-src:///browser/components/zoar/ui/tab-atlas/TabAtlasSpatial.sys.mjs";
-import { hasNativeOverlay } from "moz-src:///browser/components/zoar/ui/chrome/NativeOverlay.sys.mjs";
+import {
+  hasNativeOverlay,
+  observeNativeDismissal,
+} from "moz-src:///browser/components/zoar/ui/chrome/NativeOverlay.sys.mjs";
 import {
   formatShortcutForAria,
   readConfiguredShortcuts,
@@ -63,6 +67,23 @@ function showMutationResult(view, result) {
     "zoar-atlas-feedback-" + message,
     !["committed", "applied", "unchanged", "closed"].includes(status)
   );
+}
+
+function positionAtlasPanel(win, browserArea, navBar, island, panel) {
+  const area = browserArea.getBoundingClientRect();
+  const top = Math.max(area.top, navBar.getBoundingClientRect().bottom);
+  const available = Math.min(area.bottom, win.innerHeight) - top;
+  if (available < 160) {
+    return false;
+  }
+  const shell = island?.getBoundingClientRect();
+  panel.style.setProperty(
+    "--zoar-atlas-center",
+    shell?.width ? shell.left + shell.width / 2 + "px" : "50%"
+  );
+  panel.style.setProperty("--zoar-atlas-anchor", top + "px");
+  panel.style.setProperty("--zoar-atlas-space", available + "px");
+  return true;
 }
 
 export function canShowAtlas(snapshot) {
@@ -215,6 +236,11 @@ export class TabAtlasController {
       return false;
     }
     const browserArea = doc.getElementById("browser");
+    if (!this.#commands) {
+      return (
+        folderId === null && Boolean(browserArea) && this.#openPrivate(browserArea)
+      );
+    }
     const snapshot = this.#commands.getSnapshot();
     if (
       !browserArea ||
@@ -262,23 +288,10 @@ export class TabAtlasController {
     const island = doc.getElementById("zoar-flex-island-surface");
     browserArea.append(panel);
     const place = () => {
-      const area = browserArea.getBoundingClientRect();
-      const top = Math.max(
-        area.top,
-        this.#navBar.getBoundingClientRect().bottom
-      );
-      const available = Math.min(area.bottom, win.innerHeight) - top;
-      if (available < 160) {
+      if (!positionAtlasPanel(win, browserArea, this.#navBar, island, panel)) {
         this.#close("toggle");
         return;
       }
-      const shell = island?.getBoundingClientRect();
-      panel.style.setProperty(
-        "--zoar-atlas-center",
-        shell?.width ? shell.left + shell.width / 2 + "px" : "50%"
-      );
-      panel.style.setProperty("--zoar-atlas-anchor", top + "px");
-      panel.style.setProperty("--zoar-atlas-space", available + "px");
       const narrow =
         panel.getBoundingClientRect().width < SPATIAL_NARROW_BREAKPOINT;
       panel.toggleAttribute("data-atlas-narrow", narrow);
@@ -485,6 +498,124 @@ export class TabAtlasController {
     this.#render(scope);
     if (!signal.aborted) {
       view.focusWorkspace();
+    }
+    return !signal.aborted;
+  }
+
+  #openPrivate(browserArea) {
+    this.#coordinator?.activate(null);
+    const win = this.#window;
+    const doc = this.#document;
+    const browser = win.gBrowser;
+    const view = new PrivateTabAtlasView(doc);
+    const { panel } = view;
+    const lifetime = new win.AbortController();
+    const { signal } = lifetime;
+    this.#scope = { view, lifetime };
+    const capture = { signal, capture: true };
+    browserArea.append(panel);
+
+    const island = doc.getElementById("zoar-flex-island-surface");
+    const place = () => {
+      if (!positionAtlasPanel(win, browserArea, this.#navBar, island, panel)) {
+        this.#close("toggle");
+      }
+    };
+    place();
+    if (signal.aborted) {
+      return false;
+    }
+    const observer = new win.ResizeObserver(place);
+    observer.observe(browserArea);
+    observer.observe(this.#navBar);
+    if (island) {
+      observer.observe(island);
+    }
+    const render = () => {
+      try {
+        view.render(browser.nonHiddenTabs, browser.selectedTab);
+      } catch (error) {
+        this.#fallback(error);
+      }
+    };
+    let frame;
+    const scheduleRender = () => {
+      frame ??= win.requestAnimationFrame(() => {
+        frame = null;
+        render();
+      });
+    };
+    signal.addEventListener(
+      "abort",
+      () => {
+        observer.disconnect();
+        if (frame != null) {
+          win.cancelAnimationFrame(frame);
+        }
+      },
+      { once: true }
+    );
+    for (const type of [
+      "TabOpen",
+      "TabClose",
+      "TabMove",
+      "TabSelect",
+      "TabAttrModified",
+      "TabHide",
+      "TabShow",
+      "TabPinned",
+      "TabUnpinned",
+    ]) {
+      browser.tabContainer.addEventListener(type, scheduleRender, { signal });
+    }
+
+    observeNativeDismissal(win, browserArea, signal, () => this.#close());
+    const outside = event => {
+      if (!panel.contains(event.target) && !this.#button.contains(event.target)) {
+        this.#close();
+      }
+    };
+    doc.addEventListener("pointerdown", outside, capture);
+    doc.addEventListener("focusin", outside, capture);
+    panel.addEventListener(
+      "keydown",
+      event => {
+        if (
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          !event.isComposing
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.#close("toggle");
+        }
+      },
+      { signal }
+    );
+    panel.addEventListener(
+      "click",
+      event => {
+        const button = event.target.closest("button");
+        if (button === view.close) {
+          this.#close("toggle");
+        } else if (button === view.newTab) {
+          this.#close();
+          doc.getElementById("cmd_newNavigatorTabNoEvent").doCommand();
+        } else {
+          const tab = view.tabFor(button);
+          if (tab && browser.nonHiddenTabs.includes(tab)) {
+            browser.selectedTab = tab;
+            this.#close("content");
+          }
+        }
+      },
+      { signal }
+    );
+    this.#button.setAttribute("aria-controls", panel.id);
+    this.#button.setAttribute("aria-expanded", "true");
+    render();
+    if (!signal.aborted) {
+      view.focus(browser.selectedTab);
     }
     return !signal.aborted;
   }

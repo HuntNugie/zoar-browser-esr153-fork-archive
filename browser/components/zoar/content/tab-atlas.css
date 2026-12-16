@@ -105,6 +105,22 @@
     }
   }
 
+  &[data-atlas-private] {
+    color-scheme: dark;
+
+    .zoar-atlas-header {
+      grid-template-columns: minmax(0, 1fr) auto;
+
+      > h1 {
+        grid-column: auto;
+      }
+    }
+
+    .zoar-atlas-card {
+      padding-inline-end: 10px;
+    }
+  }
+
   .zoar-atlas-tools {
     display: flex;
     align-items: center;

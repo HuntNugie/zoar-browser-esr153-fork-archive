@@ -44,6 +44,97 @@ export function removeClosingAtlasPanel(panel) {
   panel.remove();
 }
 
+export class PrivateTabAtlasView {
+  #grid;
+  #cards = new Map();
+  #tabs = new WeakMap();
+
+  constructor(doc) {
+    this.panel = element(doc, "section");
+    this.panel.id = "zoar-tab-atlas";
+    this.panel.dataset.zoarAtlas = "";
+    this.panel.dataset.atlasPrivate = "";
+    this.panel.setAttribute("role", "dialog");
+    this.panel.setAttribute("aria-labelledby", "zoar-atlas-title");
+    const header = element(doc, "header", "zoar-atlas-header");
+    const title = element(doc, "h1", null, "zoar-atlas-private-title");
+    title.id = "zoar-atlas-title";
+    const tools = element(doc, "div", "zoar-atlas-tools");
+    this.newTab = button(doc, "zoar-atlas-new-tab", "zoar-atlas-new-tab");
+    this.close = button(doc, "zoar-atlas-close", "zoar-atlas-close");
+    tools.append(this.newTab, this.close);
+    header.append(title, tools);
+    const scroll = element(doc, "div", "zoar-atlas-scroll");
+    this.#grid = element(doc, "div", "zoar-atlas-grid");
+    scroll.append(this.#grid);
+    this.panel.append(header, scroll);
+  }
+
+  tabFor(button) {
+    return this.#tabs.get(button);
+  }
+
+  render(tabs, selected) {
+    const doc = this.panel.ownerDocument;
+    const live = new Set(tabs);
+    const recoverFocus =
+      !live.has(this.tabFor(doc.activeElement)) &&
+      this.#grid.contains(doc.activeElement);
+    for (const [tab, card] of this.#cards) {
+      if (!live.has(tab)) {
+        this.#cards.delete(tab);
+        card.remove();
+      }
+    }
+    let cursor = this.#grid.firstElementChild;
+    for (const tab of tabs) {
+      let card = this.#cards.get(tab);
+      if (!card) {
+        card = button(doc, "zoar-atlas-card");
+        const icon = element(doc, "span", "zoar-atlas-tab-icon");
+        icon.setAttribute("aria-hidden", "true");
+        const content = element(doc, "span", "zoar-atlas-card-content");
+        const title = element(doc, "bdi", "zoar-atlas-card-title");
+        const badges = element(doc, "span", "zoar-atlas-badges");
+        badges.append(element(doc, "span", null, "zoar-atlas-state-pinned"));
+        content.append(title, badges);
+        card.append(icon, content);
+        this.#cards.set(tab, card);
+        this.#tabs.set(card, tab);
+      }
+      const [title, badges] = card.lastElementChild.children;
+      if (tab.label) {
+        title.removeAttribute("data-l10n-id");
+        setText(title, tab.label);
+      } else if (!title.hasAttribute("data-l10n-id")) {
+        doc.l10n.setAttributes(title, "zoar-atlas-untitled");
+      }
+      badges.hidden = !tab.pinned;
+      if (tab === selected) {
+        card.setAttribute("aria-current", "true");
+      } else {
+        card.removeAttribute("aria-current");
+      }
+      if (card !== cursor) {
+        this.#grid.insertBefore(card, cursor);
+      }
+      cursor = card.nextElementSibling;
+    }
+    if (recoverFocus) {
+      this.focus(selected);
+    }
+  }
+
+  focus(selected) {
+    (this.#cards.get(selected) ?? this.newTab).focus({ preventScroll: true });
+  }
+
+  destroy() {
+    this.panel.remove();
+    this.#cards.clear();
+  }
+}
+
 function setText(node, value) {
   if (node.textContent !== value) {
     node.textContent = value;

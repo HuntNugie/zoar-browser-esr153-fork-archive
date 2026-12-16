@@ -21,6 +21,14 @@ const PRIVATE_MARKER = "data-zoar-private-chrome";
 const EARLY_SLOT_ATTR = "data-zoar-early-slot";
 const FLUENT_RESOURCE = "browser/zoar.ftl";
 const VERTICAL_TABS_PREF = "sidebar.verticalTabs";
+export const BOOKMARKS_VISIBILITY_PREF = "browser.toolbars.bookmarks.visibility";
+
+export function syncZoarBookmarksVisibility(toolbox) {
+  toolbox.toggleAttribute(
+    "data-zoar-show-bookmarks",
+    Services.prefs.getStringPref(BOOKMARKS_VISIBILITY_PREF, "newtab") === "always"
+  );
+}
 
 const TOKEN_STYLESHEET = "chrome://browser/content/zoar/tokens.css";
 const ICONS_STYLESHEET = "chrome://browser/content/zoar/icons.css";
@@ -174,6 +182,7 @@ export function mountEarlyZoarChrome(window) {
       ownsMarker = false;
       try {
         toolbox.removeAttribute(activeMarker);
+        toolbox.removeAttribute("data-zoar-show-bookmarks");
       } catch {
         // Ignore if document is tearing down.
       }
@@ -200,6 +209,7 @@ export function mountEarlyZoarChrome(window) {
       loadSheet(CHROME_STYLESHEET);
       loadSheet(FLEX_ISLAND_STYLESHEET);
       toolbox.setAttribute(activeMarker, "");
+      syncZoarBookmarksVisibility(toolbox);
       ownsMarker = true;
 
       islandSurface = doc.createXULElement("box");
@@ -209,7 +219,7 @@ export function mountEarlyZoarChrome(window) {
       navBar.append(islandSurface);
     }
 
-    if (!isPrivate && nav.effective.atlas) {
+    if (nav.effective.atlas) {
       loadSheet(ATLAS_STYLESHEET);
       const widgets = doc.getElementById("nav-bar-customization-target");
       const address = doc.getElementById("urlbar-container");
@@ -243,7 +253,7 @@ export function mountEarlyZoarChrome(window) {
     }
 
     if (
-      !isPrivate &&
+      atlasButton &&
       nav.effective.zeroTab &&
       !Services.prefs.getBoolPref(VERTICAL_TABS_PREF, false) &&
       window.TabBarVisibility?.setZoarStripHidden

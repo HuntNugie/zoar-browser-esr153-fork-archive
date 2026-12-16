@@ -291,8 +291,8 @@ add_task(async function test_window_isolation_and_partial_failure() {
     "Private window keeps ZoarCommands strictly isolated"
   );
   Assert.ok(
-    !privateWin.document.getElementById("zoar-atlas-button"),
-    "Private window has no Tab Atlas button"
+    privateWin.document.getElementById("zoar-atlas-button"),
+    "Private window has isolated tab navigation"
   );
   Assert.ok(!popup.toolbar.visible, "The second window is a real native popup");
   assertSheetsRemoved(popup);

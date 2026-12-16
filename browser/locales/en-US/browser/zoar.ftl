@@ -33,6 +33,7 @@ zoar-atlas-toggle =
     .tooltiptext = Toggle Tab Atlas
 
 zoar-atlas-title = Tab Atlas
+zoar-atlas-private-title = Private tabs
 zoar-atlas-workspace =
     .aria-label = Switch workspace, current workspace is { $name }
 zoar-atlas-workspace-menu =

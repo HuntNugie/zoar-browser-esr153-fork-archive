@@ -126,6 +126,7 @@ add_task(async function test_private_zoar_chrome_first_paint_and_popup_isolation
   await waitForWindowDOMContentLoaded(priv);
   const privToolbox = priv.document.getElementById("navigator-toolbox");
   const privSurface = priv.document.getElementById("zoar-flex-island-surface");
+  const privAtlas = priv.document.getElementById("zoar-atlas-button");
   Assert.ok(
     !privToolbox.hasAttribute("data-zoar-chrome"),
     "Private window never mounts workspace chrome marker before first paint"
@@ -135,16 +136,16 @@ add_task(async function test_private_zoar_chrome_first_paint_and_popup_isolation
     "Private window mounts presentation-only Zoar Private Chrome before first paint"
   );
   Assert.ok(
-    !priv.document.getElementById("TabsToolbar").collapsed,
-    "Private window keeps its Zoar-styled private tab strip visible before first paint"
+    priv.document.getElementById("TabsToolbar").collapsed,
+    "Private Zero Tab hides the native strip before first paint"
   );
   Assert.ok(
     privSurface,
     "Private window mounts Flex Island surface before first paint"
   );
   Assert.ok(
-    !priv.document.getElementById("zoar-atlas-button"),
-    "Private window never mounts Tab Atlas button"
+    privAtlas?.hasAttribute("data-zoar-early-slot"),
+    "Private tab navigation is available before first paint"
   );
   await TestUtils.topicObserved(
     "browser-delayed-startup-finished",
@@ -163,6 +164,15 @@ add_task(async function test_private_zoar_chrome_first_paint_and_popup_isolation
     priv.document.getElementById("zoar-flex-island-surface"),
     privSurface,
     "Private Flex Island surface adopted without remove/reinsert flicker"
+  );
+  Assert.strictEqual(
+    priv.document.getElementById("zoar-atlas-button"),
+    privAtlas,
+    "Private tab navigation adopts the original toolbar button"
+  );
+  Assert.ok(
+    priv.document.getElementById("TabsToolbar").collapsed,
+    "Private Zero Tab remains active after adoption"
   );
   Assert.equal(ZoarWindow.getTabRegistry(priv), null, "PB TabRegistry isolated");
   Assert.equal(

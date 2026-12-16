@@ -8,7 +8,6 @@ import { FirefoxTabAdapter } from "moz-src:///browser/components/zoar/adapters/f
 import { TabRegistry } from "moz-src:///browser/components/zoar/tabs/TabRegistry.sys.mjs";
 import { ZoarChromeController } from "moz-src:///browser/components/zoar/ui/chrome/ZoarChromeController.sys.mjs";
 import { mountEarlyZoarChrome } from "moz-src:///browser/components/zoar/ui/chrome/ZoarEarlyChrome.sys.mjs";
-import { ZoarPrivateChromeController } from "moz-src:///browser/components/zoar/ui/chrome/ZoarPrivateChrome.sys.mjs";
 
 const lazy = {};
 
@@ -141,10 +140,10 @@ export class ZoarWindowLifecycle {
         if (!window || window.closed) {
           return;
         }
-        if (
-          window.gBrowser?.tabContainer &&
-          !lazy.PrivateBrowsingUtils.isWindowPrivate(window)
-        ) {
+        const isPrivate = Boolean(
+          window.docShell && lazy.PrivateBrowsingUtils.isWindowPrivate(window)
+        );
+        if (window.gBrowser?.tabContainer && !isPrivate) {
           const adapter = new FirefoxTabAdapter(
             window.gBrowser,
             this.#profile.tabIdentityManager
@@ -168,36 +167,20 @@ export class ZoarWindowLifecycle {
           this.#rollbackEarlyChrome(window);
           return;
         }
-        if (state.commands && state.workspaceRepository) {
+        if (isPrivate || (state.commands && state.workspaceRepository)) {
           const earlyChrome = this.#takeEarlyChrome(window);
           try {
             new ZoarChromeController(
               window,
-              state.workspaceRepository,
+              state.workspaceRepository ?? null,
               signal,
-              state.commands,
-              earlyChrome
+              state.commands ?? null,
+              earlyChrome,
+              { isPrivate }
             ).start();
           } catch (error) {
             earlyChrome?.rollback();
             console.warn("Zoar chrome could not initialize", error);
-          }
-        } else if (
-          window.docShell &&
-          lazy.PrivateBrowsingUtils.isWindowPrivate(window)
-        ) {
-          // Presentation-only Zoar Private Chrome: strictly isolated from
-          // TabRegistry, WorkspaceRepository, ZoarCommands, and MCP.
-          const earlyChrome = this.#takeEarlyChrome(window);
-          try {
-            new ZoarPrivateChromeController(
-              window,
-              signal,
-              earlyChrome
-            ).start();
-          } catch (error) {
-            earlyChrome?.rollback();
-            console.warn("Zoar private chrome could not initialize", error);
           }
         } else {
           this.#rollbackEarlyChrome(window);
