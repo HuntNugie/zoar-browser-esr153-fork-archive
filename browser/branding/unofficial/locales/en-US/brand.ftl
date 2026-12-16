@@ -16,12 +16,12 @@
 ## For further details, consult:
 ## https://mozilla-l10n.github.io/styleguides/mozilla_general/#brands-copyright-and-trademark
 
--brand-shorter-name = Nightly
--brand-short-name = Nightly
--brand-shortcut-name = Nightly
--brand-full-name = Nightly
+-brand-shorter-name = Zoar
+-brand-short-name = Zoar
+-brand-shortcut-name = Zoar Browser
+-brand-full-name = Zoar Browser
 # This brand name can be used in messages where the product name needs to
-# remain unchanged across different versions (Nightly, Beta, etc.).
--brand-product-name = Firefox
+# remain unchanged across different versions.
+-brand-product-name = Zoar
 -vendor-short-name = Mozilla
 trademarkInfo = { " " }

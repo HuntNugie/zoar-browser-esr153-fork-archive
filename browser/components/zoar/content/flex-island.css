@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 @media (forced-colors: none) and (prefers-contrast: no-preference) {
-  :root:not([inFullscreen], [inDOMFullscreen], [customizing], [theme-image-in-toolbox]) #navigator-toolbox[data-zoar-chrome] #urlbar-container {
+  :root:not([inFullscreen], [inDOMFullscreen], [customizing], [theme-image-in-toolbox]) #navigator-toolbox:is([data-zoar-chrome], [data-zoar-private-chrome]) #urlbar-container {
     > #urlbar {
       --zoar-flex-island-stylesheet: mounted;
 
@@ -42,7 +42,7 @@
 }
 
 @supports (inset-inline-start: anchor(--zoar-address start)) {
-  #navigator-toolbox[data-zoar-tab-strip-hidden] > #nav-bar:has(> #zoar-flex-island-surface) {
+  #navigator-toolbox:is([data-zoar-chrome], [data-zoar-private-chrome]) > #nav-bar:has(> #zoar-flex-island-surface) {
     --zoar-island-track: clamp(340px, 53vw, 720px);
     --zoar-island-height: calc(var(--urlbar-min-height) + 4px);
     --zoar-island-outline: color-mix(in srgb, var(--zoar-color-primary) 34%, transparent);
@@ -112,7 +112,7 @@
       margin-inline-start: auto;
     }
 
-    :is(#zoar-atlas-button, #unified-extensions-button, #downloads-button) {
+    :is(#zoar-atlas-button, #unified-extensions-button, #downloads-button, #reset-pbm-toolbar-button) {
       color: var(--zoar-flex-island-ink);
       --toolbarbutton-icon-fill: var(--zoar-flex-island-ink);
       --toolbarbutton-background-color-hover: #ffffff21;

@@ -12,6 +12,16 @@
   --info-pages-title-space-image-offset: calc(2.5 * var(--space-xxlarge));
 }
 
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  :root {
+    --background-color-canvas: light-dark(#fdfbff, #161220);
+    --text-color: light-dark(#2b2238, #fdfbff);
+    --color-accent-primary: light-dark(#7354b1, #bfa7f7);
+    --color-accent-primary-hover: light-dark(#5f4299, #dcceff);
+    --color-accent-primary-active: light-dark(#4e3580, #a88ce8);
+  }
+}
+
 /* Body and container */
 body {
   display: flex;

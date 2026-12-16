@@ -6,14 +6,14 @@
 
 @media not (prefers-contrast) {
   html.private {
-    --background-color-canvas: #25003e;
-    --link-color: white;
-    --link-color-hover: white;
-    --link-color-active: white;
-    --in-content-banner-background: #f9f9fe;
-    --in-content-banner-text-color: #0c0c0d;
-    --button-background-color-hover: rgba(12, 12, 13, 0.1);
-    --button-background-color-active: rgba(12, 12, 13, 0.15);
+    --background-color-canvas: #14101d;
+    --link-color: #dcceff;
+    --link-color-hover: #fdfbff;
+    --link-color-active: #bfa7f7;
+    --in-content-banner-background: #f6f1ff;
+    --in-content-banner-text-color: #2b2238;
+    --button-background-color-hover: rgba(191, 167, 247, 0.14);
+    --button-background-color-active: rgba(191, 167, 247, 0.24);
 
     color-scheme: dark;
   }
@@ -74,12 +74,12 @@ p {
 .wordmark {
   display: inline-block;
   background: url("chrome://branding/content/firefox-wordmark.svg") no-repeat center center;
-  background-size: 172px;
-  margin-inline-start: 15px;
+  background-size: 148px auto;
+  margin-inline-start: 14px;
   -moz-context-properties: fill;
-  fill: currentColor;
-  height: 96px;
-  width: 172px;
+  fill: #fdfbff;
+  height: 76px;
+  width: 152px;
 }
 
 .search-inner-wrapper {
@@ -153,15 +153,15 @@ p {
 }
 
 content-search-handoff-ui {
-  --content-search-handoff-ui-background-color: #321c64;
-  --content-search-handoff-ui-color: #fbfbfe;
-  --content-search-handoff-ui-fill: rgb(251, 251, 254);
-  --content-search-handoff-ui-caret-color: #fbfbfe;
-  --content-search-handoff-ui-border-width: 3px;
-  --content-search-handoff-ui-unfocused-border-color: rgb(149, 43, 185);
-  --content-search-handoff-ui-fakefocus-border-color: #0060df;
-  --content-search-handoff-ui-fakefocus-box-shadow-inner: #0060df;
-  --content-search-handoff-ui-fakefocus-box-shadow-outer: rgba(0, 96, 223, 0.3);
+  --content-search-handoff-ui-background-color: #0b0b0d;
+  --content-search-handoff-ui-color: #fdfbff;
+  --content-search-handoff-ui-fill: #dcceff;
+  --content-search-handoff-ui-caret-color: #bfa7f7;
+  --content-search-handoff-ui-border-width: 1.5px;
+  --content-search-handoff-ui-unfocused-border-color: #4a3c6b;
+  --content-search-handoff-ui-fakefocus-border-color: #bfa7f7;
+  --content-search-handoff-ui-fakefocus-box-shadow-inner: #bfa7f7;
+  --content-search-handoff-ui-fakefocus-box-shadow-outer: rgba(191, 167, 247, 0.28);
   --content-search-handoff-ui-engine-icon: url(chrome://global/skin/icons/search-glass.svg);
 
   @media (forced-colors) {
@@ -222,31 +222,31 @@ content-search-handoff-ui {
 }
 
 .info-border {
-  border-radius: var(--border-radius-medium);
-  margin-top: 64px;
-  padding: 17px;
+  border-radius: 16px;
+  margin-top: 48px;
+  padding: 0;
 
   @media not (prefers-contrast) {
-    box-shadow: 0 2px 6px 0 rgba(58, 57, 68, 0.2);
-    background: rgba(149, 43, 185, 0.5);
+    box-shadow: 0 8px 28px rgba(8, 5, 16, 0.36);
+    background: transparent;
   }
 }
 
 .info {
   /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
-  background-color: var(--color-black-alpha-20);
+  background-color: #1e172e;
   background-image: none;
-  border: 1px solid transparent;
-  border-radius: var(--border-radius-small);
+  border: 1px solid #3c3152;
+  border-radius: 16px;
   font-size: 0.93em;
-  letter-spacing: -0.2px;
+  letter-spacing: -0.01em;
   margin: 0;
-  padding: 20px;
-  padding-block-end: 25px;
+  padding: 22px 24px;
+  color: #e2daf0;
 
   @media not (prefers-contrast) {
-    background-color: #321c64;
-    box-shadow: 0 2px 6px 0 rgba(58, 57, 68, 0.2);
+    background-color: #1e172e;
+    box-shadow: none;
   }
 }
 
@@ -341,22 +341,22 @@ content-search-handoff-ui {
   margin: 8px 0;
   font-weight: var(--font-weight-semibold);
   cursor: pointer;
-  background-color: rgb(0, 221, 255);
-  color: rgb(43, 42, 51);
+  background-color: #bfa7f7;
+  color: #0b0b0d;
 }
 
 .promo-cta .primary:focus-visible {
-  outline-color: rgb(0, 221, 255);
+  outline-color: #bfa7f7;
 }
 
 .promo-cta .primary:hover {
-  background-color: rgb(128, 235, 255) !important;
-  color: rgb(43, 42, 51) !important;
+  background-color: #dcceff !important;
+  color: #0b0b0d !important;
 }
 
 .promo-cta .primary:hover:active {
-  background-color: rgb(170, 242, 255) !important;
-  color: rgb(43, 42, 51) !important;
+  background-color: #a88ce8 !important;
+  color: #0b0b0d !important;
 }
 
 @media (prefers-contrast) {
@@ -454,7 +454,7 @@ content-search-handoff-ui {
 
 @media not (prefers-contrast) {
   html.private {
-    background: linear-gradient(45deg, #722291 0%, #45278d 50%, #393473 100%);
+    background: linear-gradient(155deg, #1b1429 0%, #14101d 55%, #0f0c16 100%);
   }
 }
 
@@ -479,12 +479,7 @@ content-search-handoff-ui {
     }
 
     html.private body::before {
-      content: "";
-      position: fixed;
-      inset: 0;
-      background: url("chrome://browser/skin/privatebrowsing/fox-tail.svg") no-repeat bottom right / cover;
-      pointer-events: none;
-      z-index: -1;
+      content: none;
     }
 
     /* The fox-tail is a directional decoration; mirror it in RTL so the

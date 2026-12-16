@@ -267,7 +267,33 @@ add_task(async function test_window_isolation_and_partial_failure() {
     all: false,
     features: "width=420,height=320,toolbar=no",
   });
-  assertSheetsRemoved(privateWin);
+  Assert.ok(
+    !mounted(privateWin),
+    "Private window never mounts workspace chrome marker"
+  );
+  Assert.ok(
+    toolbox(privateWin).hasAttribute("data-zoar-private-chrome"),
+    "Private window mounts presentation-only Zoar Private Chrome"
+  );
+  Assert.equal(
+    ZoarWindow.getTabRegistry(privateWin),
+    null,
+    "Private window keeps TabRegistry strictly isolated"
+  );
+  Assert.equal(
+    ZoarWindow.getWorkspaceRepository(privateWin),
+    null,
+    "Private window keeps WorkspaceRepository strictly isolated"
+  );
+  Assert.equal(
+    ZoarWindow.getCommands(privateWin),
+    null,
+    "Private window keeps ZoarCommands strictly isolated"
+  );
+  Assert.ok(
+    !privateWin.document.getElementById("zoar-atlas-button"),
+    "Private window has no Tab Atlas button"
+  );
   Assert.ok(!popup.toolbar.visible, "The second window is a real native popup");
   assertSheetsRemoved(popup);
   await BrowserTestUtils.closeWindow(popup);

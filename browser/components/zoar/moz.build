@@ -29,6 +29,7 @@ MOZ_SRC_FILES += [
     "ui/chrome/NativeOverlay.sys.mjs",
     "ui/chrome/ZoarChromeController.sys.mjs",
     "ui/chrome/ZoarEarlyChrome.sys.mjs",
+    "ui/chrome/ZoarPrivateChrome.sys.mjs",
     "ui/chrome/ZoarTabStrip.sys.mjs",
     "ui/command-center/CommandCenterController.sys.mjs",
     "ui/command-center/CommandCenterView.sys.mjs",

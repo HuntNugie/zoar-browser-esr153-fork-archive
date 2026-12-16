@@ -13,6 +13,8 @@ prefs = ["zoar.enabled=true"]
 
 ["browser_zoar_focus_settings.js"]
 
+["browser_zoar_identity.js"]
+
 ["browser_zoar_mcp_agent_settings.js"]
 
 ["browser_zoar_mcp_pairing.js"]

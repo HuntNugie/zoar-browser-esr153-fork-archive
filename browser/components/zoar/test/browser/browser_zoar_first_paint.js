@@ -116,7 +116,7 @@ add_task(async function test_zoar_chrome_mounted_before_first_paint_and_adopted(
   await BrowserTestUtils.closeWindow(win);
 });
 
-add_task(async function test_private_and_popup_windows_never_flash_zoar() {
+add_task(async function test_private_zoar_chrome_first_paint_and_popup_isolation() {
   const priv = OpenBrowserWindow({ private: true });
   registerCleanupFunction(async () => {
     if (!priv.closed) {
@@ -124,30 +124,53 @@ add_task(async function test_private_and_popup_windows_never_flash_zoar() {
     }
   });
   await waitForWindowDOMContentLoaded(priv);
+  const privToolbox = priv.document.getElementById("navigator-toolbox");
+  const privSurface = priv.document.getElementById("zoar-flex-island-surface");
   Assert.ok(
-    !priv.document
-      .getElementById("navigator-toolbox")
-      .hasAttribute("data-zoar-chrome"),
-    "Private window has no early Zoar chrome"
+    !privToolbox.hasAttribute("data-zoar-chrome"),
+    "Private window never mounts workspace chrome marker before first paint"
+  );
+  Assert.ok(
+    privToolbox.hasAttribute("data-zoar-private-chrome"),
+    "Private window mounts presentation-only Zoar Private Chrome before first paint"
   );
   Assert.ok(
     !priv.document.getElementById("TabsToolbar").collapsed,
-    "Private window keeps native TabsToolbar visible before first paint"
+    "Private window keeps its Zoar-styled private tab strip visible before first paint"
   );
   Assert.ok(
-    !priv.document.getElementById("zoar-flex-island-surface"),
-    "Private window has no Flex Island surface"
+    privSurface,
+    "Private window mounts Flex Island surface before first paint"
+  );
+  Assert.ok(
+    !priv.document.getElementById("zoar-atlas-button"),
+    "Private window never mounts Tab Atlas button"
   );
   await TestUtils.topicObserved(
     "browser-delayed-startup-finished",
     subject => subject === priv
   );
+  await TestUtils.waitForCondition(() => ZoarWindow.getPhase(priv) === "ready");
   Assert.ok(
-    !priv.document
-      .getElementById("navigator-toolbox")
-      .hasAttribute("data-zoar-chrome"),
-    "Private window stays native after delayed startup"
+    !privToolbox.hasAttribute("data-zoar-chrome"),
+    "Private window never mounts workspace chrome after delayed startup"
   );
+  Assert.ok(
+    privToolbox.hasAttribute("data-zoar-private-chrome"),
+    "Private window retains Zoar Private Chrome seamlessly after delayed startup"
+  );
+  Assert.strictEqual(
+    priv.document.getElementById("zoar-flex-island-surface"),
+    privSurface,
+    "Private Flex Island surface adopted without remove/reinsert flicker"
+  );
+  Assert.equal(ZoarWindow.getTabRegistry(priv), null, "PB TabRegistry isolated");
+  Assert.equal(
+    ZoarWindow.getWorkspaceRepository(priv),
+    null,
+    "PB WorkspaceRepository isolated"
+  );
+  Assert.equal(ZoarWindow.getCommands(priv), null, "PB ZoarCommands isolated");
   await BrowserTestUtils.closeWindow(priv);
 
   const popup = await BrowserTestUtils.openNewBrowserWindow({
@@ -164,6 +187,12 @@ add_task(async function test_private_and_popup_windows_never_flash_zoar() {
       .getElementById("navigator-toolbox")
       .hasAttribute("data-zoar-chrome"),
     "Popup window has no Zoar chrome"
+  );
+  Assert.ok(
+    !popup.document
+      .getElementById("navigator-toolbox")
+      .hasAttribute("data-zoar-private-chrome"),
+    "Popup window has no Zoar private chrome"
   );
   await BrowserTestUtils.closeWindow(popup);
 });

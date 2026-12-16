@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-:where([data-zoar-chrome], [data-zoar-atlas], [data-zoar-command-results], [data-zoar-dock], [data-zoar-radial], [data-zoar-settings]) {
+:where([data-zoar-chrome], [data-zoar-private-chrome], [data-zoar-atlas], [data-zoar-command-results], [data-zoar-dock], [data-zoar-radial], [data-zoar-settings]) {
   --zoar-color-primary: #bfa7f7;
   --zoar-color-lavender: #dcceff;
   --zoar-color-chrome: #f6f1ff;
@@ -41,6 +41,12 @@
   --zoar-chrome-toolbox: light-dark(var(--zoar-color-lavender), var(--zoar-color-dark));
   --zoar-chrome-toolbar: light-dark(var(--zoar-color-chrome), color-mix(in srgb, var(--zoar-color-dark) 70%, var(--zoar-color-ink)));
   --zoar-chrome-divider: light-dark(var(--zoar-color-border), var(--zoar-color-accent));
+  --zoar-private-toolbox: #151021;
+  --zoar-private-toolbar: #1e172e;
+  --zoar-private-surface: #2a213f;
+  --zoar-private-ink: #fdfbff;
+  --zoar-private-muted: #c9bce4;
+  --zoar-private-border: #4a3c6b;
   --zoar-flex-island-surface: #0b0b0d;
   --zoar-flex-island-ink: #fdfbff;
   --zoar-flex-island-border: #756b81;

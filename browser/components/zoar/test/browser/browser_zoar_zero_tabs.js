@@ -502,7 +502,11 @@ add_task(async function test_unified_island_composes_native_controls() {
 
   get("zoar-toggle-native-tabs").doCommand();
   await waitForStrip(win, false);
-  Assert.equal(win.getComputedStyle(surface).display, "none");
+  Assert.equal(
+    win.getComputedStyle(surface).display,
+    "block",
+    "Black Flex Island surface remains active in Zoar classic tab strip mode"
+  );
   Assert.equal(more.parentElement.parentElement, nav);
   await BrowserTestUtils.closeWindow(win);
 });

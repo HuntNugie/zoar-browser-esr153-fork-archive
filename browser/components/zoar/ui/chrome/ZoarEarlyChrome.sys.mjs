@@ -17,6 +17,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const MARKER = "data-zoar-chrome";
+const PRIVATE_MARKER = "data-zoar-private-chrome";
 const EARLY_SLOT_ATTR = "data-zoar-early-slot";
 const FLUENT_RESOURCE = "browser/zoar.ftl";
 const VERTICAL_TABS_PREF = "sidebar.verticalTabs";
@@ -60,9 +61,10 @@ export function mountEarlyZoarChrome(window) {
     return null;
   }
 
-  if (window.docShell && lazy.PrivateBrowsingUtils.isWindowPrivate(window)) {
-    return null;
-  }
+  const isPrivate = Boolean(
+    window.docShell && lazy.PrivateBrowsingUtils.isWindowPrivate(window)
+  );
+  const activeMarker = isPrivate ? PRIVATE_MARKER : MARKER;
 
   const root = doc.documentElement;
   if (!root || SUSPEND_ATTRIBUTES.some(attr => root.hasAttribute(attr))) {
@@ -86,7 +88,7 @@ export function mountEarlyZoarChrome(window) {
   }
 
   const nav = resolveNavigationState();
-  if (!nav.effective.anyCustomUi) {
+  if (isPrivate ? !nav.effective.flexIsland : !nav.effective.anyCustomUi) {
     return null;
   }
 
@@ -98,7 +100,8 @@ export function mountEarlyZoarChrome(window) {
     !navBar ||
     navBar.parentElement !== toolbox ||
     !tabsToolbar ||
-    toolbox.hasAttribute(MARKER)
+    toolbox.hasAttribute(MARKER) ||
+    toolbox.hasAttribute(PRIVATE_MARKER)
   ) {
     return null;
   }
@@ -170,7 +173,7 @@ export function mountEarlyZoarChrome(window) {
     if (ownsMarker) {
       ownsMarker = false;
       try {
-        toolbox.removeAttribute(MARKER);
+        toolbox.removeAttribute(activeMarker);
       } catch {
         // Ignore if document is tearing down.
       }
@@ -196,7 +199,7 @@ export function mountEarlyZoarChrome(window) {
     if (nav.effective.flexIsland) {
       loadSheet(CHROME_STYLESHEET);
       loadSheet(FLEX_ISLAND_STYLESHEET);
-      toolbox.setAttribute(MARKER, "");
+      toolbox.setAttribute(activeMarker, "");
       ownsMarker = true;
 
       islandSurface = doc.createXULElement("box");
@@ -206,7 +209,7 @@ export function mountEarlyZoarChrome(window) {
       navBar.append(islandSurface);
     }
 
-    if (nav.effective.atlas) {
+    if (!isPrivate && nav.effective.atlas) {
       loadSheet(ATLAS_STYLESHEET);
       const widgets = doc.getElementById("nav-bar-customization-target");
       const address = doc.getElementById("urlbar-container");
@@ -240,6 +243,7 @@ export function mountEarlyZoarChrome(window) {
     }
 
     if (
+      !isPrivate &&
       nav.effective.zeroTab &&
       !Services.prefs.getBoolPref(VERTICAL_TABS_PREF, false) &&
       window.TabBarVisibility?.setZoarStripHidden
@@ -254,6 +258,10 @@ export function mountEarlyZoarChrome(window) {
   }
 
   return {
+    get isPrivate() {
+      return isPrivate;
+    },
+
     get ownsMarker() {
       return ownsMarker;
     },

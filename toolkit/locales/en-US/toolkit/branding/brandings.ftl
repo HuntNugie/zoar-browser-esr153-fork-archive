@@ -40,20 +40,14 @@
 # The particle "by" can be localized, "Fakespot" and "Mozilla" should not be localized or transliterated.
 -fakespot-brand-full-name = Fakespot by Mozilla
 
-# “Suggest” can be localized, “Firefox” must be treated as a brand
-# and kept in English.
--firefox-suggest-brand-name = Firefox Suggest
+# In-browser address bar suggestions.
+-firefox-suggest-brand-name = Address Bar Suggestions
 
-# ”Home" can be localized, “Firefox” must be treated as a brand
-# and kept in English.
--firefox-home-brand-name = Firefox Home
+# The in-browser home page.
+-firefox-home-brand-name = Zoar Home
 
-# View" can be localized, “Firefox” must be treated as a brand
-# and kept in English.
--firefoxview-brand-name = Firefox View
+# The in-browser browsing overview.
+-firefoxview-brand-name = Browsing Overview
 
-# Firefox Labs is the name for a page in Settings to allow users to learn about
-# experimental and in-development features, and turn those features on and off.
-# The "Labs" portion can be localized, “Firefox” must be treated as a brand
-# and kept in English.
--firefoxlabs-brand-name = Firefox Labs
+# The Settings page for experimental and in-development features.
+-firefoxlabs-brand-name = Zoar Labs
