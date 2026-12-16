@@ -11,7 +11,7 @@
   @media (-moz-content-prefers-color-scheme: dark) {
     --tabpanel-background-color: #2b2a33;
   }
-  &[privatebrowsingmode="temporary"] {
+  &:is([privatebrowsingmode="temporary"], :has(#navigator-toolbox[data-zoar-private-chrome])) {
     @media (forced-colors: none) and (prefers-contrast: no-preference) {
       --tabpanel-background-color: #14101d !important;
     }
