@@ -105,9 +105,10 @@ add_task(async function test_private_browsing_zoar_visual_identity_and_isolation
     "No Zoar window metadata written in PB"
   );
 
-  const enableResult = await ZoarMcpGateway.enable(priv);
+  const enableResult = await ZoarMcpGateway.enable({ window: priv });
   Assert.equal(enableResult.ok, false, "MCP bridge remains blocked in PB");
   Assert.equal(enableResult.code, "PERMISSION_DENIED");
+  Assert.equal(enableResult.reason, "private_browsing");
 
   // Verify about:privatebrowsing shows Zoar copy and never Nightly/Firefox
   const pbTab = await BrowserTestUtils.openNewForegroundTab(
@@ -157,12 +158,16 @@ add_task(async function test_private_browsing_zoar_visual_identity_and_isolation
 });
 
 add_task(async function test_account_promo_does_not_hide_native_account_status() {
-  const popup = PanelUI.panel;
-  const shown = BrowserTestUtils.waitForEvent(popup, "popupshown");
-  PanelUI.show();
-  await shown;
-  const status = document.getElementById("appMenu-fxa-status2");
-  const previousStatus = status.getAttribute("fxastatus");
+  // Mount a copy of the real App Menu view so CSS can be exercised without
+  // opening the menu, loading promotion services, or changing account state.
+  const source = PanelUI.mainView;
+  const view = document.importNode(source, false);
+  const status = document.importNode(
+    source.querySelector("#appMenu-fxa-status2"),
+    false
+  );
+  view.append(status);
+  document.documentElement.append(view);
   try {
     status.removeAttribute("fxastatus");
     Assert.equal(
@@ -179,14 +184,7 @@ add_task(async function test_account_promo_does_not_hide_native_account_status()
       );
     }
   } finally {
-    if (previousStatus === null) {
-      status.removeAttribute("fxastatus");
-    } else {
-      status.setAttribute("fxastatus", previousStatus);
-    }
-    const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
-    PanelUI.hide();
-    await hidden;
+    view.remove();
   }
 });
 
