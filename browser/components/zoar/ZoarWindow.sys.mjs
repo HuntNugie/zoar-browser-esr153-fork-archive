@@ -162,6 +162,12 @@ export class ZoarWindowLifecycle {
           }
         }
         state.phase = "ready";
+        // Match the pre-paint eligibility check so Troubleshoot Mode retains
+        // native chrome after delayed startup as well.
+        if (Services.appinfo.inSafeMode) {
+          this.#rollbackEarlyChrome(window);
+          return;
+        }
         if (state.commands && state.workspaceRepository) {
           const earlyChrome = this.#takeEarlyChrome(window);
           try {
