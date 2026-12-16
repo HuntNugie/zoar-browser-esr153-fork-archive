@@ -49,7 +49,10 @@ add_task(async function test_zoar_brand_strings_and_chrome_identity_box() {
 });
 
 add_task(async function test_private_browsing_zoar_visual_identity_and_isolation() {
-  const priv = await BrowserTestUtils.openNewBrowserWindow({ private: true });
+  const priv = await BrowserTestUtils.openNewBrowserWindow({
+    private: true,
+    waitForTabURL: "about:privatebrowsing",
+  });
   registerCleanupFunction(async () => {
     if (!priv.closed) {
       await BrowserTestUtils.closeWindow(priv);
@@ -111,26 +114,22 @@ add_task(async function test_private_browsing_zoar_visual_identity_and_isolation
   Assert.equal(enableResult.reason, "private_browsing");
 
   // Verify about:privatebrowsing shows Zoar copy and never Nightly/Firefox
-  const pbTab = await BrowserTestUtils.openNewForegroundTab(
-    priv.gBrowser,
-    "about:privatebrowsing"
-  );
-  try {
-    const infoBody = await SpecialPowers.spawn(pbTab.linkedBrowser, [], async () => {
+  const infoBody = await SpecialPowers.spawn(
+    priv.gBrowser.selectedBrowser,
+    [],
+    () => {
       const el = content.document.getElementById("info-body");
       return el ? el.textContent.trim() : "";
-    });
-    Assert.ok(
-      infoBody.includes("Zoar"),
-      `about:privatebrowsing mentions Zoar: ${infoBody}`
-    );
-    Assert.ok(
-      !/nightly|firefox/i.test(infoBody),
-      `about:privatebrowsing has no Nightly/Firefox text: ${infoBody}`
-    );
-  } finally {
-    BrowserTestUtils.removeTab(pbTab);
-  }
+    }
+  );
+  Assert.ok(
+    infoBody.includes("Zoar"),
+    `about:privatebrowsing mentions Zoar: ${infoBody}`
+  );
+  Assert.ok(
+    !/nightly|firefox/i.test(infoBody),
+    `about:privatebrowsing has no Nightly/Firefox text: ${infoBody}`
+  );
 
   // Forced-colors / high-contrast suspends Zoar Private Chrome cleanly
   await SpecialPowers.pushPrefEnv({ set: [["ui.useAccessibilityTheme", 1]] });
