@@ -39,12 +39,22 @@ import {
   cleanupStaleRuntimeFiles,
 } from "moz-src:///browser/components/zoar/mcp/LocalTransport.sys.mjs";
 import { evaluateMcpProfileEligibility } from "moz-src:///browser/components/zoar/mcp/ProfileEligibility.sys.mjs";
+import {
+  ALL_METADATA_CAPABILITIES,
+  METADATA_IPC_OPS,
+} from "moz-src:///browser/components/zoar/mcp/CapabilityPolicy.sys.mjs";
+import {
+  ZoarPermissionGateway,
+  getWindowOuterId,
+} from "moz-src:///browser/components/zoar/mcp/ZoarPermissionGateway.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   showPairingDialog:
     "moz-src:///browser/components/zoar/ui/mcp/PairingDialog.sys.mjs",
+  showPermissionDialog:
+    "moz-src:///browser/components/zoar/ui/mcp/PermissionDialog.sys.mjs",
 });
 
 const REQUEST_PROCESSING_TIMEOUT_MS = 5_000;
@@ -79,6 +89,7 @@ export class ZoarMcpGatewayController {
   #credentialService;
   #pairingService;
   #connectionRegistry;
+  #permissionGateway;
   #transport = null;
   #enabled = false;
   #shuttingDown = false;
@@ -86,7 +97,9 @@ export class ZoarMcpGatewayController {
   #startupCleaned = false;
   #listeners = new Set();
   #activeDialogs = new Map();
+  #activePermissionDialogs = new Map();
   #pairingPrompter;
+  #permissionPrompter;
   #transportFactory;
 
   // SEC-B2 / SEC-B5: Originating non-private window binding for active pairing window.
@@ -101,7 +114,12 @@ export class ZoarMcpGatewayController {
     credentialTtlMs = undefined,
     pairingTtlMs = undefined,
     pairingWindowTtlMs = undefined,
+    metadataGrantTtlMs = undefined,
+    metadataMinTtlMs = undefined,
+    metadataPromptTtlMs = undefined,
+    snapshotResolver = undefined,
     pairingPrompter = null,
+    permissionPrompter = null,
     transportFactory = null,
   } = {}) {
     this.#profileDir = profileDir ?? safeProfileDir();
@@ -130,7 +148,18 @@ export class ZoarMcpGatewayController {
       },
     });
     this.#connectionRegistry = new ConnectionRegistry();
+    this.#permissionGateway = new ZoarPermissionGateway({
+      instanceId: this.#instanceId,
+      profileHash: this.#profileHash,
+      profileDir: this.#profileDir,
+      defaultTtlMs: metadataGrantTtlMs,
+      minTtlMs: metadataMinTtlMs,
+      promptTtlMs: metadataPromptTtlMs,
+      onStateChange: () => this.#emitChange(),
+      snapshotResolver,
+    });
     this.#pairingPrompter = pairingPrompter;
+    this.#permissionPrompter = permissionPrompter;
     this.#transportFactory = transportFactory;
   }
 
@@ -156,6 +185,10 @@ export class ZoarMcpGatewayController {
 
   get connectionRegistry() {
     return this.#connectionRegistry;
+  }
+
+  get permissionGateway() {
+    return this.#permissionGateway;
   }
 
   #resolveProfileDir() {
@@ -218,6 +251,20 @@ export class ZoarMcpGatewayController {
             capabilities: g.capabilities,
             issuedAt: g.issuedAt,
             expiresAt: g.expiresAt,
+            metadataGrant: this.#permissionGateway.grantService.getSummaryForAgent(
+              g.agentId
+            ),
+          })
+        )
+      ),
+      pendingPermissions: Object.freeze(
+        this.#permissionGateway.grantService.listPending().map(p =>
+          Object.freeze({
+            requestId: p.requestId,
+            agentId: p.agentId,
+            claimedLabel: p.claimedLabel,
+            requestedCapabilities: p.requestedCapabilities,
+            expiresAt: p.expiresAt,
           })
         )
       ),
@@ -483,6 +530,7 @@ export class ZoarMcpGatewayController {
       },
       onDisconnect: connId => {
         this.#pairingService.cancelForConnection(connId);
+        this.#permissionGateway.grantService.cancelPendingForConnection(connId);
         this.#connectionRegistry.closeConnection(connId, "client_disconnect");
         this.#emitChange();
       },
@@ -515,11 +563,13 @@ export class ZoarMcpGatewayController {
     const wasEnabled = this.#enabled || this.#transport !== null;
     this.#enabled = false;
     this.#closeAllDialogs();
+    this.#closeAllPermissionDialogs();
     this.#detachPairingWindowWatchers();
     this.#pairingService.cancelAll(
       "BRIDGE_DISABLED",
       "Local MCP bridge was disabled."
     );
+    this.#permissionGateway.revokeAll();
     this.#credentialService.revokeAll();
     this.#connectionRegistry.closeAll(reason);
     if (this.#transport) {
@@ -534,23 +584,164 @@ export class ZoarMcpGatewayController {
   }
 
   disconnectAgent(agentId) {
+    this.#permissionGateway.revokeAgent(agentId);
     const revoked = this.#credentialService.revokeAgent(agentId);
     this.#connectionRegistry.closeForAgent(agentId, "user_disconnect");
     this.#emitChange();
     return { ok: revoked, agentId };
   }
 
+  revokeMetadataAccess(agentId) {
+    const revoked = this.#permissionGateway.revokeAgent(agentId);
+    this.#emitChange();
+    return { ok: revoked, agentId };
+  }
+
+  onWindowClosed(win) {
+    const windowId = getWindowOuterId(win);
+    if (windowId) {
+      this.#permissionGateway.revokeWindow(windowId);
+    }
+  }
+
   revokeAll() {
     this.#closeAllDialogs();
+    this.#closeAllPermissionDialogs();
     this.#detachPairingWindowWatchers();
     this.#pairingService.cancelAll(
       "USER_DENIED",
       "All agent connections were revoked by the user."
     );
+    this.#permissionGateway.revokeAll();
     const revokedIds = this.#credentialService.revokeAll();
     this.#connectionRegistry.closeAll("user_revoked");
     this.#emitChange();
     return { ok: true, revokedCount: revokedIds.length };
+  }
+
+  /**
+   * Opens the native "Allow browser context" dialog directly from trusted chrome
+   * (e.g. about:zoar-settings#general) for an already-connected agent.
+   */
+  openMetadataPermissionDialogForAgent(win, agentId) {
+    if (!this.#enabled || this.#shuttingDown || !win || win.closed) {
+      return {
+        ok: false,
+        code: "PERMISSION_DENIED",
+        message: "Active non-private Zoar window required.",
+      };
+    }
+    const eligibility = this.checkEligibility(win);
+    if (!eligibility.eligible) {
+      return {
+        ok: false,
+        code: eligibility.code,
+        message: eligibility.message,
+      };
+    }
+    const agent = this.#credentialService
+      .listActiveGrants()
+      .find(g => g.agentId === agentId);
+    if (!agent) {
+      return {
+        ok: false,
+        code: "NOT_PAIRED",
+        message: "Agent is no longer connected.",
+      };
+    }
+    const windowId = getWindowOuterId(win);
+    const context = this.#permissionGateway.getSelectableContextForWindow(
+      windowId,
+      new Set(eligibility.allowedTestOrigins || [])
+    );
+    if (!context || !context.workspaces.length) {
+      return {
+        ok: false,
+        code: "PERMISSION_DENIED",
+        message: "No ready workspace context in this window.",
+      };
+    }
+    const dialogId = `ui-perm-${agentId}`;
+    const closeHandle = lazy.showPermissionDialog(
+      win,
+      {
+        requestId: dialogId,
+        agentId: agent.agentId,
+        claimedLabel: agent.claimedLabel,
+        requestedCapabilities: [...ALL_METADATA_CAPABILITIES],
+      },
+      context,
+      {
+        onAllow: selection => {
+          this.#activePermissionDialogs.delete(dialogId);
+          this.#permissionGateway.grantFromUserSelection({
+            agentId: agent.agentId,
+            claimedLabel: agent.claimedLabel,
+            windowId,
+            capabilities: selection.capabilities,
+            selectedWorkspaceIds: selection.selectedWorkspaceIds,
+            selectedTabIds: selection.selectedTabIds,
+            allowedLocalOrigins: eligibility.allowedTestOrigins || [],
+            ttlMs: selection.ttlMs,
+          });
+          this.#emitChange();
+        },
+        onDeny: () => {
+          this.#activePermissionDialogs.delete(dialogId);
+          this.#emitChange();
+        },
+      }
+    );
+    this.#activePermissionDialogs.set(dialogId, closeHandle);
+    return { ok: true };
+  }
+
+  approveMetadataPermission(requestId, selection) {
+    this.#closePermissionDialog(requestId);
+    const eligibility = this.checkEligibility();
+    if (!eligibility.eligible) {
+      return this.#permissionGateway.grantService.denyPending(
+        requestId,
+        eligibility.code,
+        eligibility.message
+      );
+    }
+    return this.#permissionGateway.approvePendingRequest(requestId, {
+      ...selection,
+      allowedLocalOrigins:
+        selection.allowedLocalOrigins ?? eligibility.allowedTestOrigins ?? [],
+    });
+  }
+
+  denyMetadataPermission(
+    requestId,
+    code = "USER_DENIED",
+    message = "User denied browser metadata access."
+  ) {
+    this.#closePermissionDialog(requestId);
+    return this.#permissionGateway.grantService.denyPending(
+      requestId,
+      code,
+      message
+    );
+  }
+
+  #closePermissionDialog(requestId) {
+    const closeFn = this.#activePermissionDialogs.get(requestId);
+    if (closeFn) {
+      this.#activePermissionDialogs.delete(requestId);
+      try {
+        closeFn();
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  #closeAllPermissionDialogs() {
+    for (const reqId of [...this.#activePermissionDialogs.keys()]) {
+      this.#closePermissionDialog(reqId);
+    }
   }
 
   approvePairing(pairingId, opts) {
@@ -661,6 +852,17 @@ export class ZoarMcpGatewayController {
 
       const grant = authResult.grant;
       this.#connectionRegistry.bindAgent(conn.connectionId, grant.agentId);
+
+      if (req.op === "permission.request") {
+        await this.#handlePermissionRequest(
+          conn,
+          req,
+          grant,
+          reqController.signal,
+          eligibility
+        );
+        return;
+      }
 
       const responsePayload = await this.#runBoundedAuthenticatedOp(
         req,
@@ -865,6 +1067,171 @@ export class ZoarMcpGatewayController {
     }
   }
 
+  async #handlePermissionRequest(conn, req, authGrant, signal, eligibility) {
+    // Reject immediately if Private Browsing window is active (SEC-B5).
+    let targetWin = null;
+    let windowId = null;
+    if (!this.#permissionPrompter) {
+      if (isForegroundWindowPrivate()) {
+        this.#sendError(
+          conn,
+          req.id,
+          "PERMISSION_DENIED",
+          "Metadata permission prompts are disabled while a Private Browsing window is active."
+        );
+        return;
+      }
+      const top = Services.wm.getMostRecentBrowserWindow();
+      if (
+        !top ||
+        top.closed ||
+        lazy.PrivateBrowsingUtils.isWindowPrivate(top)
+      ) {
+        this.#sendError(
+          conn,
+          req.id,
+          "PERMISSION_DENIED",
+          "An active non-private Zoar window is required to approve metadata access."
+        );
+        return;
+      }
+      targetWin = top;
+      windowId = getWindowOuterId(top);
+    } else {
+      windowId = "test-window";
+    }
+
+    const context = this.#permissionGateway.getSelectableContextForWindow(
+      windowId,
+      new Set(eligibility.allowedTestOrigins || [])
+    );
+    if (!context || !context.workspaces.length) {
+      this.#sendError(
+        conn,
+        req.id,
+        "PERMISSION_DENIED",
+        "No ready normal Zoar browser workspace context is available."
+      );
+      return;
+    }
+
+    const created = this.#permissionGateway.grantService.createPendingRequest({
+      agentId: authGrant.agentId,
+      claimedLabel: authGrant.claimedLabel,
+      windowId,
+      requestedCapabilities: req.params.requestedCapabilities,
+      requestedDurationMs: req.params.requestedDurationMs,
+      connectionId: conn.connectionId,
+    });
+    if (!created.ok) {
+      this.#sendError(conn, req.id, created.code, created.message);
+      return;
+    }
+
+    const { request: permReq, decisionPromise } = created;
+    const onAbort = () => {
+      this.denyMetadataPermission(
+        permReq.requestId,
+        "CANCELLED",
+        "Permission request cancelled."
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      if (this.#permissionPrompter) {
+        Promise.resolve(
+          this.#permissionPrompter(permReq, context, this)
+        ).catch(() => {
+          this.denyMetadataPermission(
+            permReq.requestId,
+            "USER_DENIED",
+            "Metadata permission confirmation failed closed."
+          );
+        });
+      } else if (targetWin && !targetWin.closed && !isForegroundWindowPrivate()) {
+        const closeHandle = lazy.showPermissionDialog(
+          targetWin,
+          permReq,
+          context,
+          {
+            onAllow: selection =>
+              this.approveMetadataPermission(permReq.requestId, {
+                windowId,
+                capabilities: selection.capabilities,
+                selectedWorkspaceIds: selection.selectedWorkspaceIds,
+                selectedTabIds: selection.selectedTabIds,
+                allowedLocalOrigins: eligibility.allowedTestOrigins || [],
+                ttlMs: selection.ttlMs,
+              }),
+            onDeny: () =>
+              this.denyMetadataPermission(
+                permReq.requestId,
+                "USER_DENIED",
+                "User denied browser metadata access."
+              ),
+          }
+        );
+        this.#activePermissionDialogs.set(permReq.requestId, closeHandle);
+      } else {
+        this.denyMetadataPermission(
+          permReq.requestId,
+          "PERMISSION_DENIED",
+          "Normal Zoar window is unavailable for metadata confirmation."
+        );
+      }
+
+      const outcome = await decisionPromise;
+      this.#closePermissionDialog(permReq.requestId);
+
+      const postElig = this.checkEligibility();
+      if (
+        !outcome.ok ||
+        !postElig.eligible ||
+        !this.#enabled ||
+        signal.aborted ||
+        conn.closed ||
+        !this.#credentialService.isGrantCurrentlyValid(
+          authGrant.agentId,
+          authGrant.revocationEpoch
+        )
+      ) {
+        if (outcome.ok && outcome.grant?.agentId) {
+          this.#permissionGateway.revokeAgent(outcome.grant.agentId);
+        }
+        this.#sendError(
+          conn,
+          req.id,
+          !postElig.eligible ? postElig.code : outcome.code || "USER_DENIED",
+          !postElig.eligible
+            ? postElig.message
+            : outcome.message || "Metadata permission denied."
+        );
+        return;
+      }
+
+      const granted = outcome.grant;
+      conn.send({
+        v: IPC_PROTOCOL_VERSION,
+        id: req.id,
+        ok: true,
+        result: {
+          granted: true,
+          grantId: granted.grantId,
+          agentId: granted.agentId,
+          capabilities: granted.capabilities,
+          workspaceCount: granted.workspaceIds.size,
+          tabCount: granted.authorizedTabs.size,
+          issuedAt: granted.issuedAt,
+          expiresAt: granted.expiresAt,
+          revocationEpoch: granted.revocationEpoch,
+        },
+      });
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
   async #runBoundedAuthenticatedOp(req, grant, signal) {
     let timerId = null;
     const timeoutPromise = new Promise((_resolve, reject) => {
@@ -883,36 +1250,47 @@ export class ZoarMcpGatewayController {
       }
 
       if (req.op === "connection.status") {
+        const metaStatus = this.#permissionGateway.getStatusSummaryForAgent(
+          grant.agentId
+        );
         return {
           ok: true,
           mode: "ipc",
           browserConnected: true,
           authenticated: true,
           realProfileAccessed: false,
-          metadataToolsEnabled: false,
-          accessLevel: "connection-only",
+          metadataToolsEnabled: metaStatus.metadataToolsEnabled,
+          accessLevel: metaStatus.accessLevel,
           agentId: grant.agentId,
           claimedLabel: grant.claimedLabel,
           instanceId: grant.instanceId,
           capabilities: grant.capabilities,
+          authorizedCapabilities: metaStatus.authorizedCapabilities,
+          supportedCapabilities: metaStatus.supportedCapabilities,
+          metadataGrantExpiresAt: metaStatus.metadataGrantExpiresAt,
           expiresAt: grant.expiresAt,
           revocationEpoch: grant.revocationEpoch,
-          notice:
-            "Authenticated connection-only IPC active (M5-02). Browsing metadata and page content are not accessible.",
+          notice: metaStatus.metadataToolsEnabled
+            ? "Authenticated IPC active with short-lived scoped read-only metadata permission (M5-03). Page content and mutations remain disabled."
+            : "Authenticated connection-only IPC active. Explicit user metadata permission is required before reading workspace, folder, or tab metadata.",
         };
       }
 
       if (req.op === "connection.ping") {
+        const metaStatus = this.#permissionGateway.getStatusSummaryForAgent(
+          grant.agentId
+        );
         return {
           ok: true,
           pong: true,
           serverTime: Date.now(),
           instanceId: grant.instanceId,
-          accessLevel: "connection-only",
+          accessLevel: metaStatus.accessLevel,
         };
       }
 
       if (req.op === "connection.disconnect") {
+        this.#permissionGateway.revokeAgent(grant.agentId);
         this.#credentialService.revokeAgent(grant.agentId);
         this.#emitChange();
         return {
@@ -920,6 +1298,31 @@ export class ZoarMcpGatewayController {
           disconnected: true,
           agentId: grant.agentId,
         };
+      }
+
+      if (METADATA_IPC_OPS.has(req.op)) {
+        const res = this.#permissionGateway.executeMetadataOp({
+          op: req.op,
+          params: req.params || {},
+          agentId: grant.agentId,
+          browserInstanceId: grant.instanceId,
+          profileHash: grant.profileHash,
+          signal,
+          preReleaseCheck: () =>
+            this.#enabled &&
+            !this.#shuttingDown &&
+            this.checkEligibility().eligible &&
+            this.#credentialService.isGrantCurrentlyValid(
+              grant.agentId,
+              grant.revocationEpoch
+            ),
+        });
+        if (!res.ok) {
+          const err = new Error(res.message || "Metadata access denied.");
+          err.code = res.code || "PERMISSION_DENIED";
+          throw err;
+        }
+        return res.result;
       }
 
       const err = new Error(`Unsupported operation: ${req.op}`);

@@ -31,6 +31,7 @@ import { randomHex } from "moz-src:///browser/components/zoar/mcp/CredentialServ
 import {
   MANAGED_SOCKET_BASENAME,
   MAX_UNIX_SOCKET_PATH_BYTES,
+  getPosixPlatformSupport,
   getSafeRuntimeRoots,
   posixLstat,
   validateConfinedSocketPath,
@@ -239,6 +240,11 @@ export async function cleanupStaleRuntimeFiles(profileDir) {
     cleanedSocketDir: false,
     skippedReason: null,
   };
+  const platformSupport = getPosixPlatformSupport();
+  if (!platformSupport.supported) {
+    report.skippedReason = `unsupported_platform_abi:${platformSupport.reason}`;
+    return report;
+  }
   if (!profileDir || typeof profileDir !== "string" || !profileDir.startsWith("/")) {
     report.skippedReason = "invalid_profile_dir";
     return report;

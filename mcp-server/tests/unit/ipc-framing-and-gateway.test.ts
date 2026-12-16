@@ -210,7 +210,7 @@ test("SEC-B3 loadIpcEndpointDescriptor & validateManagedSocketPath enforce confi
   }
 });
 
-test("IpcZoarGateway denies all browsing metadata tools and fails closed when unpaired (no mock fallback)", async () => {
+test("IpcZoarGateway fails closed when unpaired and forwards authorized M5-03 metadata ops without mock fallback", async () => {
   const gw = new IpcZoarGateway({
     socketPath: "/tmp/zm-dead00-00000000/ipc.sock",
     autoPairOnce: false,
@@ -220,32 +220,189 @@ test("IpcZoarGateway denies all browsing metadata tools and fails closed when un
     signal: new AbortController().signal,
   };
 
-  await assert.rejects(
+  for (const call of [
     () => gw.getStatus(ctx),
-    (err: unknown) =>
-      err instanceof ZoarMcpError &&
-      (err.code === "NOT_PAIRED" || err.code === "BRIDGE_DISABLED")
-  );
-  await assert.rejects(
     () => gw.listWorkspaces({}, ctx),
-    (err: unknown) =>
-      err instanceof ZoarMcpError && err.code === "PERMISSION_DENIED"
-  );
-  await assert.rejects(
     () => gw.listFolders({ workspaceId: "ws-focus-product" }, ctx),
-    (err: unknown) =>
-      err instanceof ZoarMcpError && err.code === "PERMISSION_DENIED"
-  );
-  await assert.rejects(
     () => gw.listTabs({}, ctx),
-    (err: unknown) =>
-      err instanceof ZoarMcpError && err.code === "PERMISSION_DENIED"
-  );
-  await assert.rejects(
     () => gw.getTab({ tabId: "tab-001-pinned-active" }, ctx),
-    (err: unknown) =>
-      err instanceof ZoarMcpError && err.code === "PERMISSION_DENIED"
-  );
-
+  ]) {
+    await assert.rejects(
+      call,
+      (err: unknown) =>
+        err instanceof ZoarMcpError &&
+        (err.code === "NOT_PAIRED" ||
+          err.code === "BRIDGE_DISABLED" ||
+          err.code === "PERMISSION_DENIED")
+    );
+  }
   await gw.close();
+
+  // Verify live Unix-socket IPC roundtrip: connection-only PERMISSION_DENIED preserves
+  // connection credential, and granted M5-03 metadata responses validate strictly (synthetic: false).
+  const sockDir = `/tmp/zm-a1b2c3-${(process.pid & 0xffffffff).toString(16).padStart(8, "0")}-99`;
+  fs.rmSync(sockDir, { recursive: true, force: true });
+  fs.mkdirSync(sockDir, { mode: 0o700 });
+  fs.chmodSync(sockDir, 0o700);
+  const sockPath = path.join(sockDir, "ipc.sock");
+  let metadataGranted = false;
+  const srv = net.createServer(sock => {
+    const dec = new IpcFrameDecoder(MAX_IPC_FRAME_BYTES);
+    sock.on("data", chunk => {
+      for (const raw of dec.push(chunk)) {
+        const msg = raw as Record<string, unknown>;
+        const id = String(msg.id);
+        const op = String(msg.op);
+        if (op === "pair.request") {
+          sock.write(
+            encodeIpcFrame({
+              v: 1,
+              id,
+              ok: true,
+              result: {
+                paired: true,
+                agentId: "agent-unit",
+                claimedLabel: "Unit Agent",
+                instanceId: "inst-unit",
+                credential: "a".repeat(64),
+                capabilities: ["connection"],
+                issuedAt: Date.now(),
+                expiresAt: Date.now() + 60_000,
+                revocationEpoch: 1,
+              },
+            })
+          );
+        } else if (op === "connection.status") {
+          sock.write(
+            encodeIpcFrame({
+              v: 1,
+              id,
+              ok: true,
+              result: {
+                ok: true,
+                mode: "ipc",
+                browserConnected: true,
+                authenticated: true,
+                realProfileAccessed: false,
+                metadataToolsEnabled: metadataGranted,
+                accessLevel: metadataGranted
+                  ? "read-only-metadata"
+                  : "connection-only",
+                agentId: "agent-unit",
+                claimedLabel: "Unit Agent",
+                instanceId: "inst-unit",
+                capabilities: ["connection"],
+                authorizedCapabilities: metadataGranted
+                  ? ["metadata.workspaces.read"]
+                  : [],
+                supportedCapabilities: metadataGranted
+                  ? ["zoar_status", "workspace_list"]
+                  : ["zoar_status"],
+                metadataGrantExpiresAt: metadataGranted
+                  ? Date.now() + 60_000
+                  : null,
+                expiresAt: Date.now() + 60_000,
+                revocationEpoch: 1,
+                notice: "Unit IPC status",
+              },
+            })
+          );
+        } else if (op === "permission.request") {
+          metadataGranted = true;
+          sock.write(
+            encodeIpcFrame({
+              v: 1,
+              id,
+              ok: true,
+              result: {
+                granted: true,
+                grantId: "mgrant-1",
+                agentId: "agent-unit",
+                capabilities: ["metadata.workspaces.read"],
+                workspaceCount: 1,
+                tabCount: 1,
+                issuedAt: Date.now(),
+                expiresAt: Date.now() + 60_000,
+                revocationEpoch: 1,
+              },
+            })
+          );
+        } else if (op === "metadata.workspace_list") {
+          if (!metadataGranted) {
+            sock.write(
+              encodeIpcFrame({
+                v: 1,
+                id,
+                ok: false,
+                error: {
+                  code: "PERMISSION_DENIED",
+                  message: "No metadata permission.",
+                },
+              })
+            );
+          } else {
+            sock.write(
+              encodeIpcFrame({
+                v: 1,
+                id,
+                ok: true,
+                result: {
+                  mode: "ipc",
+                  browserConnected: true,
+                  workspaces: [
+                    {
+                      workspaceId: "ws-real-1",
+                      name: "Real Workspace",
+                      color: "#BFA7F7",
+                      order: 0,
+                      folderCount: 0,
+                      tabCount: 1,
+                      isDefault: true,
+                      synthetic: false,
+                    },
+                  ],
+                  total: 1,
+                  nextCursor: null,
+                },
+              })
+            );
+          }
+        }
+      }
+    });
+  });
+
+  await new Promise<void>(resolve => srv.listen(sockPath, () => resolve()));
+  fs.chmodSync(sockPath, 0o600);
+
+  const liveGw = new IpcZoarGateway({ socketPath: sockPath, instanceId: "inst-unit" });
+  try {
+    await liveGw.pair(ctx.signal);
+    // Connection-only denial MUST NOT wipe the connection credential
+    await assert.rejects(
+      () => liveGw.listWorkspaces({}, ctx),
+      (err: unknown) => err instanceof ZoarMcpError && err.code === "PERMISSION_DENIED"
+    );
+    const statusBefore = await liveGw.getStatus(ctx);
+    assert.equal(statusBefore.authenticated, true);
+    assert.equal(statusBefore.metadataToolsEnabled, false);
+
+    // Grant metadata permission -> workspace_list now succeeds with synthetic: false
+    const granted = await liveGw.requestMetadataPermission({
+      requestedCapabilities: ["metadata.workspaces.read"],
+      signal: ctx.signal,
+    });
+    assert.equal(granted.granted, true);
+    const ws = await liveGw.listWorkspaces({}, ctx);
+    assert.equal(ws.mode, "ipc");
+    assert.equal(ws.browserConnected, true);
+    assert.equal(ws.workspaces[0]?.synthetic, false);
+    const statusAfter = await liveGw.getStatus(ctx);
+    assert.equal(statusAfter.metadataToolsEnabled, true);
+    assert.equal(statusAfter.accessLevel, "read-only-metadata");
+  } finally {
+    await liveGw.close();
+    await new Promise<void>(resolve => srv.close(() => resolve()));
+    fs.rmSync(sockDir, { recursive: true, force: true });
+  }
 });

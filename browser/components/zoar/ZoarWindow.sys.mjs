@@ -148,6 +148,13 @@ export class ZoarWindowLifecycle {
     // Keep a weak tombstone even when unload happens before init.
     this.#windows.set(window, null);
     state?.lifetime.abort();
+    if (window?.docShell) {
+      try {
+        lazy.ZoarMcpGateway.onWindowClosed(window);
+      } catch {
+        // Ignore if gateway not loaded.
+      }
+    }
   }
 
   getPhase(window) {

@@ -1,9 +1,9 @@
-# Zoar Browser MCP Sidecar (`@zoar/mcp-server`) — M5-02
+# Zoar Browser MCP Sidecar (`@zoar/mcp-server`) — M5-03
 
-> **Status:** M5-02 Authenticated Local IPC & Pairing (**connection-only scope**; real browsing metadata remains **DENIED** until M5-03).
+> **Status:** M5-03 Permission Gateway & Read-Only Metadata Tools (**default-deny parent-process authorization**; authentication and metadata authorization strictly separated; zero page-content access or browser mutations).
 > **Modes:**
-> - **Mock mode (default, `ZOAR_MCP_MODE=mock`):** M5-01 synthetic fixtures only (`browserConnected: false`, `realProfileAccessed: false`).
-> - **IPC mode (`ZOAR_MCP_MODE=ipc`):** Connects over a local Unix domain socket to an explicitly enabled, isolated Zoar Browser instance after user approval in trusted browser chrome (`accessLevel: "connection-only"`, `metadataToolsEnabled: false`).
+> - **Mock mode (default, `ZOAR_MCP_MODE=mock`):** M5-01 synthetic fixtures only (`browserConnected: false`, `realProfileAccessed: false`, `synthetic: true`).
+> - **IPC mode (`ZOAR_MCP_MODE=ipc`):** Connects over a local Unix domain socket to an explicitly enabled, verified isolated Zoar Browser instance (`SEC-B1`–`SEC-B5`). Connection-only agents receive `PERMISSION_DENIED` on all metadata tools until the user explicitly approves a short-lived scoped grant via the native **"Allow browser context."** dialog (`synthetic: false`, origin-only URL projection).
 
 ## Purpose (M5-01 + M5-02)
 
@@ -72,15 +72,15 @@ node /absolute/path/to/zoar-browser/mcp-server/dist/src/index.js
 
 **Stdout/Stderr Contract:** `stdout` emits strictly MCP JSON-RPC frames. Redacted diagnostic logs (never containing credentials) are emitted strictly to `stderr`.
 
-## Tool Behavior: Mock Mode vs IPC Mode (M5-02)
+## Tool Behavior: Mock Mode vs IPC Mode (M5-03)
 
-| Tool | Mock Mode (`ZOAR_MCP_MODE=mock`) | IPC Mode (`ZOAR_MCP_MODE=ipc`, M5-02) |
-|---|---|---|
-| `zoar_status` | Synthetic status (`mode: "mock"`, `browserConnected: false`, `realProfileAccessed: false`) | Authenticated browser connection status (`mode: "ipc"`, `browserConnected: true` **only** after explicit pairing approval, `authenticated: true`, `accessLevel: "connection-only"`, `metadataToolsEnabled: false`, `transport: "stdio+unix-ipc"`) |
-| `workspace_list` | Synthetic workspaces | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
-| `folder_list` | Synthetic folders | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
-| `tab_list` | Synthetic tabs | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
-| `tab_get` | Synthetic tab DTO | **DENIED** (`PERMISSION_DENIED`: deferred to M5-03; zero silent mock fallback) |
+| Tool | Mock Mode (`ZOAR_MCP_MODE=mock`) | IPC Mode — Connection-Only (No Grant) | IPC Mode — Explicit Scoped Grant (M5-03) |
+|---|---|---|---|
+| `zoar_status` | Synthetic status (`mode: "mock"`, `browserConnected: false`) | Authenticated status (`accessLevel: "connection-only"`, `metadataToolsEnabled: false`, zero global counts) | Authenticated status (`accessLevel: "read-only-metadata"`, `metadataToolsEnabled: true`, exact authorized capabilities) |
+| `workspace_list` | Synthetic workspaces (`synthetic: true`) | `PERMISSION_DENIED` (zero mock fallback) | Authorized workspaces only (`synthetic: false`, filtered counts) |
+| `folder_list` | Synthetic folders (`synthetic: true`) | `PERMISSION_DENIED` (zero mock fallback) | Authorized root/nested/empty folders in authorized workspace (`synthetic: false`, zero oracle) |
+| `tab_list` | Synthetic tabs (`synthetic: true`) | `PERMISSION_DENIED` (zero mock fallback) | Authorized non-private tabs (`synthetic: false`, origin-only URLs, zero passive wakeups) |
+| `tab_get` | Synthetic tab DTO (`synthetic: true`) | `PERMISSION_DENIED` (zero mock fallback) | Single authorized tab DTO (`synthetic: false`, uniform `NOT_FOUND` non-oracle) |
 
 ## Security Boundaries (M5-02)
 

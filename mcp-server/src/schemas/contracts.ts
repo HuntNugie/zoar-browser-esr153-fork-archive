@@ -53,8 +53,10 @@ export const ZoarStatusOutputSchema = z.object({
   supportedCapabilities: z.array(z.string()),
   notice: z.string(),
   authenticated: z.boolean().optional(),
-  metadataToolsEnabled: z.literal(false).optional(),
-  accessLevel: z.literal("connection-only").optional(),
+  metadataToolsEnabled: z.boolean().optional(),
+  accessLevel: z.enum(["connection-only", "read-only-metadata"]).optional(),
+  authorizedCapabilities: z.array(z.string()).optional(),
+  metadataGrantExpiresAt: z.number().nullable().optional(),
   agentId: z.string().optional(),
   claimedLabel: z.string().optional(),
   instanceId: z.string().optional(),
@@ -75,7 +77,7 @@ export const WorkspaceDtoSchema = z.object({
   folderCount: z.number().int().nonnegative(),
   tabCount: z.number().int().nonnegative(),
   isDefault: z.boolean(),
-  synthetic: z.literal(true),
+  synthetic: z.boolean(),
 });
 export type WorkspaceDto = z.infer<typeof WorkspaceDtoSchema>;
 
@@ -86,8 +88,8 @@ export const WorkspaceListInputSchema = z.strictObject({
 export type WorkspaceListInput = z.infer<typeof WorkspaceListInputSchema>;
 
 export const WorkspaceListOutputSchema = z.object({
-  mode: z.literal("mock"),
-  browserConnected: z.literal(false),
+  mode: z.enum(["mock", "ipc"]),
+  browserConnected: z.boolean(),
   workspaces: z.array(WorkspaceDtoSchema),
   total: z.number().int().nonnegative(),
   nextCursor: z.string().nullable(),
@@ -108,7 +110,7 @@ export const FolderDtoSchema = z.object({
   childFolderCount: z.number().int().nonnegative(),
   tabCount: z.number().int().nonnegative(),
   isEmpty: z.boolean(),
-  synthetic: z.literal(true),
+  synthetic: z.boolean(),
 });
 export type FolderDto = z.infer<typeof FolderDtoSchema>;
 
@@ -122,8 +124,8 @@ export const FolderListInputSchema = z.strictObject({
 export type FolderListInput = z.infer<typeof FolderListInputSchema>;
 
 export const FolderListOutputSchema = z.object({
-  mode: z.literal("mock"),
-  browserConnected: z.literal(false),
+  mode: z.enum(["mock", "ipc"]),
+  browserConnected: z.boolean(),
   workspaceId: StableIdSchema,
   parentFolderId: StableIdSchema.nullable(),
   folders: z.array(FolderDtoSchema),
@@ -147,7 +149,7 @@ export const TabDtoSchema = z.object({
   pinned: z.boolean(),
   residency: TabResidencySchema,
   lastAccessedAt: z.string(),
-  synthetic: z.literal(true),
+  synthetic: z.boolean(),
 });
 export type TabDto = z.infer<typeof TabDtoSchema>;
 
@@ -162,8 +164,8 @@ export const TabListInputSchema = z.strictObject({
 export type TabListInput = z.infer<typeof TabListInputSchema>;
 
 export const TabListOutputSchema = z.object({
-  mode: z.literal("mock"),
-  browserConnected: z.literal(false),
+  mode: z.enum(["mock", "ipc"]),
+  browserConnected: z.boolean(),
   tabs: z.array(TabDtoSchema),
   total: z.number().int().nonnegative(),
   nextCursor: z.string().nullable(),
@@ -180,8 +182,8 @@ export const TabGetInputSchema = z.strictObject({
 export type TabGetInput = z.infer<typeof TabGetInputSchema>;
 
 export const TabGetOutputSchema = z.object({
-  mode: z.literal("mock"),
-  browserConnected: z.literal(false),
+  mode: z.enum(["mock", "ipc"]),
+  browserConnected: z.boolean(),
   tab: TabDtoSchema,
 });
 export type TabGetOutput = z.infer<typeof TabGetOutputSchema>;

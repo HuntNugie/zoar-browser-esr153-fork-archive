@@ -81,3 +81,35 @@ Browser parent process validates: schema, `v === 1`, bridge enabled, `instanceId
 
 ## 4. Threat Model Note
 Unix domain sockets (`0o700`/`0o600`) block cross-user and network/web-origin attacks, but cannot defend against a malicious process already running with the **same OS user privileges**.
+
+
+---
+
+## M5-03 Extension — Permission Gateway & Scoped Read-Only Metadata IPC
+
+M5-03 preserves M5-02 framing, transport, pairing, credential lifecycle, and `SEC-B1`–`SEC-B5` hardening while adding **strictly separated, default-deny parent-process metadata authorization**.
+
+### New Authenticated Operations (Require Valid Connection Credential)
+
+1. **`permission.request`**
+   - Params: `{ requestedCapabilities: ("metadata.workspaces.read" | "metadata.folders.read" | "metadata.tabs.read")[], requestedDurationMs?: number }`
+   - Bounded by `MAX_PENDING_PERMISSION_REQUESTS = 1`, per-agent rate limit `5 / 60s`, 60s prompt timeout, and strict non-private foreground window check (`SEC-B5`).
+   - Opens trusted-chrome **"Allow browser context."** dialog with real selectable workspaces/tabs, short-lived duration selector (default `5 min`, clamped `1..15 min`), initial focus on **Deny**, Escape/dismiss = fail closed.
+2. **`metadata.workspace_list`** (`metadata.workspaces.read`)
+   - Params: `{ limit?: 1..50, cursor?: string }`
+   - Returns `{ mode: "ipc", browserConnected: true, workspaces: WorkspaceDto[], total, nextCursor }` with `synthetic: false`. Counts strictly reflect authorized items only.
+3. **`metadata.folder_list`** (`metadata.folders.read`)
+   - Params: `{ workspaceId, parentFolderId?: string | null, includeEmpty?: boolean, limit?: 1..100, cursor?: string }`
+   - Uniform `PERMISSION_DENIED` on unknown or unauthorized `workspaceId` / `parentFolderId` (zero existence oracle).
+4. **`metadata.tab_list`** (`metadata.tabs.read`)
+   - Params: `{ workspaceId?, folderId?, pinned?, residency?, limit?: 1..50, cursor?: string }`
+   - Conservative origin-only URL projection by default (strips credentials, path, query, fragment; redacts internal/unsupported schemes and unapproved local/private-network origins). Zero passive pending-tab wakeups.
+5. **`metadata.tab_get`** (`metadata.tabs.read`)
+   - Params: `{ tabId }`
+   - Uniform `NOT_FOUND` for unknown, stale, closed, unauthorized, moved-out, origin-drifted, or private tab IDs (zero existence oracle).
+
+### Explicit Scope & Cursor Guarantees
+
+- **No auto-expansion:** Tabs opened after grant, tabs moved in from another workspace, tabs moved out of their granted workspace, and tabs navigating to a different origin after approval are excluded automatically.
+- **Opaque scoped cursors:** Cursors (`cur_<24hex>`) are bound server-side to `(agentId, grantId, revocationEpoch, op, scopeKey, snapshotRevision)` with 60s TTL and cleared on revoke/disable.
+- **Forbidden mutations:** All mutation/automation/content ops (`tab.open`, `tab.close`, `tab.select`, `folder.create`, `page.navigate`, `page.snapshot`, `page.eval`, etc.) fail closed with `PERMISSION_DENIED`.

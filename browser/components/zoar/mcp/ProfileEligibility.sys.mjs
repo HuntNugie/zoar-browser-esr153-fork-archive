@@ -26,6 +26,7 @@
 
 import { ZoarFeatureFlags } from "moz-src:///browser/components/zoar/ZoarFeatureFlags.sys.mjs";
 import {
+  getPosixPlatformSupport,
   verifyNoSymlinkAncestors,
   verifyOwnedNonSymlink,
 } from "moz-src:///browser/components/zoar/mcp/PosixPathSafety.sys.mjs";
@@ -38,6 +39,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
 export const ISOLATED_PROFILE_PREF = "zoar.mcp.isolatedTestProfile";
 export const ISOLATED_PROFILE_MARKER_NAME = "zoar-mcp-isolated.json";
 const MAX_MARKER_BYTES = 2048;
+const ALLOWED_TEST_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/;
+const MAX_ALLOWED_TEST_ORIGINS = 8;
 
 function isRegisteredDefaultProfile(normalizedProfileDir) {
   try {
@@ -125,6 +128,19 @@ export function evaluateMcpProfileEligibility({
       reason: "private_browsing",
       message:
         "Local MCP IPC is unavailable in Private Browsing windows.",
+    });
+  }
+
+  // 2b. Verified Linux x86-64 glibc ABI guard (fail closed on unsupported OS/arch/libc
+  // without interfering with normal browsing).
+  const platformSupport = getPosixPlatformSupport();
+  if (!platformSupport.supported) {
+    return Object.freeze({
+      eligible: false,
+      code: "PERMISSION_DENIED",
+      reason: `unsupported_platform_abi:${platformSupport.reason}`,
+      message:
+        "Local MCP IPC is only supported on verified Linux x86-64 glibc systems in this milestone.",
     });
   }
 
@@ -245,7 +261,12 @@ export function evaluateMcpProfileEligibility({
     });
   }
 
-  const allowedKeys = new Set(["version", "isolatedTestProfile", "profilePath"]);
+  const allowedKeys = new Set([
+    "version",
+    "isolatedTestProfile",
+    "profilePath",
+    "allowedTestOrigins",
+  ]);
   for (const key of Object.keys(parsed)) {
     if (!allowedKeys.has(key)) {
       return Object.freeze({
@@ -258,11 +279,40 @@ export function evaluateMcpProfileEligibility({
     }
   }
 
+  const allowedTestOrigins = [];
+  if (parsed.allowedTestOrigins !== undefined) {
+    if (
+      !Array.isArray(parsed.allowedTestOrigins) ||
+      parsed.allowedTestOrigins.length > MAX_ALLOWED_TEST_ORIGINS
+    ) {
+      return Object.freeze({
+        eligible: false,
+        code: "PERMISSION_DENIED",
+        reason: "invalid_allowed_test_origins",
+        message:
+          "Isolated test profile marker has invalid allowedTestOrigins.",
+      });
+    }
+    for (const origin of parsed.allowedTestOrigins) {
+      if (typeof origin !== "string" || !ALLOWED_TEST_ORIGIN_RE.test(origin)) {
+        return Object.freeze({
+          eligible: false,
+          code: "PERMISSION_DENIED",
+          reason: "invalid_allowed_test_origins",
+          message:
+            "Isolated test profile marker contains a disallowed test origin.",
+        });
+      }
+      allowedTestOrigins.push(origin);
+    }
+  }
+
   return Object.freeze({
     eligible: true,
     code: null,
     reason: "verified_isolated_test_profile",
     profileDir: normalizedProfileDir,
+    allowedTestOrigins: Object.freeze(allowedTestOrigins),
     message: "Verified isolated test profile",
   });
 }

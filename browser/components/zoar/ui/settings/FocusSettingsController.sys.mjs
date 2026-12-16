@@ -1765,9 +1765,14 @@ export class FocusSettingsController {
             "zoar-mcp-bridge-status-pairing-open"
           );
         } else if (mcpState.connectedAgents.length > 0) {
+          const hasMetaGrant = mcpState.connectedAgents.some(
+            a => Boolean(a.metadataGrant)
+          );
           doc.l10n.setAttributes(
             this.#refs.mcpEnableNote,
-            "zoar-mcp-bridge-status-connected",
+            hasMetaGrant
+              ? "zoar-mcp-bridge-status-connected-metadata"
+              : "zoar-mcp-bridge-status-connected",
             { count: mcpState.connectedAgents.length }
           );
         } else {
@@ -1797,13 +1802,54 @@ export class FocusSettingsController {
             const info = el(doc, "div", "zf-row-copy");
             const nameEl = el(doc, "span", "zf-row-label");
             nameEl.textContent = agent.claimedLabel;
-            const scopeEl = el(
-              doc,
-              "span",
-              "zf-row-desc",
-              "zoar-mcp-bridge-agent-scope"
-            );
+            const scopeEl = el(doc, "span", "zf-row-desc");
+            if (agent.metadataGrant) {
+              doc.l10n.setAttributes(
+                scopeEl,
+                "zoar-mcp-bridge-agent-metadata-active",
+                {
+                  workspaces: agent.metadataGrant.workspaceCount,
+                  tabs: agent.metadataGrant.tabCount,
+                }
+              );
+            } else {
+              doc.l10n.setAttributes(scopeEl, "zoar-mcp-bridge-agent-scope");
+            }
             info.append(nameEl, scopeEl);
+
+            const actionGroup = el(doc, "div", "zf-mcp-pair-actions");
+            if (agent.metadataGrant) {
+              const revokeMetaBtn = el(
+                doc,
+                "button",
+                "zf-btn",
+                "zoar-mcp-bridge-revoke-metadata"
+              );
+              revokeMetaBtn.type = "button";
+              revokeMetaBtn.dataset.revokeMetadataAgent = agent.agentId;
+              revokeMetaBtn.addEventListener("click", () => {
+                ZoarMcpGateway.revokeMetadataAccess(agent.agentId);
+                this.#syncCurrentView();
+              });
+              actionGroup.append(revokeMetaBtn);
+            } else {
+              const allowCtxBtn = el(
+                doc,
+                "button",
+                "zf-btn",
+                "zoar-mcp-bridge-allow-context"
+              );
+              allowCtxBtn.type = "button";
+              allowCtxBtn.dataset.allowContextAgent = agent.agentId;
+              allowCtxBtn.addEventListener("click", () => {
+                ZoarMcpGateway.openMetadataPermissionDialogForAgent(
+                  this.#topChromeWindow(),
+                  agent.agentId
+                );
+              });
+              actionGroup.append(allowCtxBtn);
+            }
+
             const discBtn = el(
               doc,
               "button",
@@ -1816,7 +1862,8 @@ export class FocusSettingsController {
               ZoarMcpGateway.disconnectAgent(agent.agentId);
               this.#syncCurrentView();
             });
-            row.append(info, discBtn);
+            actionGroup.append(discBtn);
+            row.append(info, actionGroup);
             agentsBox.append(row);
           }
         } else {

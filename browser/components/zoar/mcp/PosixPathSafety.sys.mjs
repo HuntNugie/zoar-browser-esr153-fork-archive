@@ -29,20 +29,111 @@ const S_ISVTX = 0o1000;
 const MANAGED_RUNTIME_DIR_RE = /^zm-[0-9a-f]{6}-[0-9a-f]{8}(?:-\d+)?$/;
 const MANAGED_SOCKET_BASENAME = "ipc.sock";
 const MAX_UNIX_SOCKET_PATH_BYTES = 96;
+const GLIBC_VERSION_RE = /^\d+\.\d+(?:\.\d+)?$/;
 const utf8Encoder = new TextEncoder();
 
 let libcState = null;
+let platformTestOverride = null;
+
+/**
+ * Test-only hook to deterministically verify fail-closed unsupported-platform
+ * behavior in xpcshell without modifying real runtime globals.
+ */
+export function _setPosixPlatformOverrideForTests(override) {
+  platformTestOverride = override ?? null;
+  libcState = null;
+}
+
+function readU32LE(buf, offset) {
+  return (
+    (buf[offset] |
+      (buf[offset + 1] << 8) |
+      (buf[offset + 2] << 16) |
+      (buf[offset + 3] << 24)) >>>
+    0
+  );
+}
 
 function initPosixLibc() {
   if (libcState !== null) {
     return libcState;
   }
-  if (AppConstants.platform !== "linux") {
-    libcState = { supported: false };
+
+  const platform = platformTestOverride?.platform ?? AppConstants.platform;
+  const abi =
+    platformTestOverride?.abi ??
+    (() => {
+      try {
+        return Services.appinfo?.XPCOMABI || "";
+      } catch {
+        return "";
+      }
+    })();
+  const pointerSize =
+    platformTestOverride?.pointerSize ?? ctypes.voidptr_t.size;
+
+  if (platform !== "linux") {
+    libcState = Object.freeze({
+      supported: false,
+      platform,
+      abi,
+      pointerSize,
+      glibcVersion: null,
+      statLayoutVerified: false,
+      reason: "unsupported_os",
+    });
     return libcState;
   }
+
+  if (pointerSize !== 8 || !abi.startsWith("x86_64-")) {
+    libcState = Object.freeze({
+      supported: false,
+      platform,
+      abi,
+      pointerSize,
+      glibcVersion: null,
+      statLayoutVerified: false,
+      reason: "unsupported_arch_abi",
+    });
+    return libcState;
+  }
+
+  if (platformTestOverride?.forceLibcFailure) {
+    libcState = Object.freeze({
+      supported: false,
+      platform,
+      abi,
+      pointerSize,
+      glibcVersion: null,
+      statLayoutVerified: false,
+      reason: platformTestOverride.forceLibcFailure,
+    });
+    return libcState;
+  }
+
   try {
     const lib = ctypes.open("libc.so.6");
+    // Verify genuine GNU libc (glibc) before trusting Linux x86-64 glibc struct stat offsets.
+    const gnuGetLibcVersion = lib.declare(
+      "gnu_get_libc_version",
+      ctypes.default_abi,
+      ctypes.char.ptr
+    );
+    const verPtr = gnuGetLibcVersion();
+    const glibcVersion = verPtr && !verPtr.isNull() ? verPtr.readString() : "";
+    if (!GLIBC_VERSION_RE.test(glibcVersion)) {
+      libcState = Object.freeze({
+        supported: false,
+        platform,
+        abi,
+        pointerSize,
+        glibcVersion: null,
+        statLayoutVerified: false,
+        reason: "unsupported_libc",
+      });
+      return libcState;
+    }
+
     const getuid = lib.declare("getuid", ctypes.default_abi, ctypes.uint32_t);
     let lstatDirect = null;
     let lxstat = null;
@@ -64,18 +155,100 @@ function initPosixLibc() {
         ctypes.uint8_t.ptr
       );
     }
-    libcState = {
+
+    const StatBuf = ctypes.uint8_t.array(256);
+    // Runtime ABI self-check on "/proc/<pid>" (real dir, never symlink): verify Linux x86-64
+    // glibc struct stat offsets (st_mode uint32 LE @ 24 == S_IFDIR, st_uid uint32 LE @ 28 == getuid()).
+    // Works both on bare metal AND inside Linux user namespaces (bwrap/Flatpak)
+    // where "/" may appear as overflowuid (65534).
+    const selfUid = getuid();
+    const pid = (() => {
+      try {
+        return Services.appinfo?.processID || 0;
+      } catch {
+        return 0;
+      }
+    })();
+    const probeBuf = new StatBuf();
+    let layoutOk = false;
+    if (pid > 0) {
+      const procPidPath = `/proc/${pid}`;
+      const probeRc = lstatDirect
+        ? lstatDirect(procPidPath, probeBuf)
+        : lxstat(1, procPidPath, probeBuf);
+      const probeMode = probeRc === 0 ? readU32LE(probeBuf, 24) : 0;
+      const probeUid = probeRc === 0 ? readU32LE(probeBuf, 28) : 0xffffffff;
+      layoutOk =
+        probeRc === 0 && (probeMode & S_IFMT) === S_IFDIR && probeUid === selfUid;
+    }
+    if (!layoutOk) {
+      // Fallback check when /proc is not mounted: verify "/" is S_IFDIR and uid is root or overflowuid.
+      const probeRc = lstatDirect
+        ? lstatDirect("/", probeBuf)
+        : lxstat(1, "/", probeBuf);
+      const probeMode = probeRc === 0 ? readU32LE(probeBuf, 24) : 0;
+      const probeUid = probeRc === 0 ? readU32LE(probeBuf, 28) : 0xffffffff;
+      layoutOk =
+        probeRc === 0 &&
+        (probeMode & S_IFMT) === S_IFDIR &&
+        (probeUid === 0 || probeUid === 65534);
+    }
+    if (!layoutOk) {
+      libcState = Object.freeze({
+        supported: false,
+        platform,
+        abi,
+        pointerSize,
+        glibcVersion,
+        statLayoutVerified: false,
+        reason: "stat_abi_mismatch",
+      });
+      return libcState;
+    }
+
+    libcState = Object.freeze({
       supported: true,
+      platform,
+      abi,
+      pointerSize,
+      glibcVersion,
+      statLayoutVerified: true,
+      reason: "verified_linux_x86_64_glibc",
       lib,
       getuid,
       lstatDirect,
       lxstat,
-      StatBuf: ctypes.uint8_t.array(256),
-    };
+      StatBuf,
+    });
   } catch (err) {
-    libcState = { supported: false, error: String(err) };
+    libcState = Object.freeze({
+      supported: false,
+      platform,
+      abi,
+      pointerSize,
+      glibcVersion: null,
+      statLayoutVerified: false,
+      reason: "libc_load_failed",
+      error: String(err),
+    });
   }
   return libcState;
+}
+
+/**
+ * Returns non-secret platform/ABI verification summary for fail-closed gating.
+ */
+export function getPosixPlatformSupport() {
+  const s = initPosixLibc();
+  return Object.freeze({
+    supported: s.supported,
+    platform: s.platform,
+    abi: s.abi,
+    pointerSize: s.pointerSize,
+    glibcVersion: s.glibcVersion,
+    statLayoutVerified: s.statLayoutVerified,
+    reason: s.reason,
+  });
 }
 
 export function getCurrentUid() {
@@ -87,34 +260,18 @@ export function getCurrentUid() {
 }
 
 /**
- * Performs non-following lstat(2) on Linux x86-64.
+ * Performs non-following lstat(2) on verified Linux x86-64 glibc.
+ * Fails closed (`unsupported: true`) on any unsupported platform/ABI/libc.
  * Returns { exists: false } if ENOENT, or
- * { exists: true, mode, perms, uid, isSymlink, isDir, isFile, isSocket, isSticky }.
+ * { exists: true, mode, perms, uid, uidVerified, isSymlink, isDir, isFile, isSocket, isSticky }.
  */
 export function posixLstat(filePath) {
   const posix = initPosixLibc();
   if (!posix.supported) {
-    // Fallback for non-Linux platforms (documented limitation: no UID check).
-    const f = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-    f.initWithPath(filePath);
-    if (!f.exists()) {
-      return { exists: false };
-    }
-    const isSymlink = f.isSymlink();
-    const isDir = !isSymlink && f.isDirectory();
-    const isFile = !isSymlink && f.isFile();
-    const perms = f.permissions & 0o777;
     return {
-      exists: true,
-      mode: perms,
-      perms,
-      uid: null,
-      uidVerified: false,
-      isSymlink,
-      isDir,
-      isFile,
-      isSocket: !isSymlink && !isDir && !isFile,
-      isSticky: false,
+      exists: false,
+      unsupported: true,
+      reason: `unsupported_platform_abi:${posix.reason}`,
     };
   }
 
@@ -126,15 +283,9 @@ export function posixLstat(filePath) {
     return { exists: false };
   }
 
-  // Linux x86-64 struct stat: st_mode is uint32 LE at offset 24, st_uid is uint32 LE at offset 28.
-  const u32 = offset =>
-    (buf[offset] |
-      (buf[offset + 1] << 8) |
-      (buf[offset + 2] << 16) |
-      (buf[offset + 3] << 24)) >>>
-    0;
-  const mode = u32(24);
-  const uid = u32(28);
+  // Verified Linux x86-64 glibc struct stat: st_mode @ 24, st_uid @ 28.
+  const mode = readU32LE(buf, 24);
+  const uid = readU32LE(buf, 28);
   const ftype = mode & S_IFMT;
   return {
     exists: true,
@@ -154,15 +305,26 @@ export function posixLstat(filePath) {
  * Verifies that an existing path is NOT a symlink, has the expected file type,
  * is owned by the current OS user UID, and (when required) has no group/other
  * permission bits set (mode & 0o077 === 0). Never modifies foreign files.
+ * Strictly fails closed on unsupported platform/ABI.
  */
 export function verifyOwnedNonSymlink(
   filePath,
   { expectedType, requireRestrictiveMode = true }
 ) {
+  const posix = initPosixLibc();
+  if (!posix.supported) {
+    return {
+      ok: false,
+      reason: `unsupported_platform_abi:${posix.reason}`,
+    };
+  }
   if (!filePath || typeof filePath !== "string") {
     return { ok: false, reason: "invalid_path" };
   }
   const st = posixLstat(filePath);
+  if (st.unsupported) {
+    return { ok: false, reason: st.reason };
+  }
   if (!st.exists) {
     return { ok: false, reason: "not_found" };
   }
@@ -179,7 +341,7 @@ export function verifyOwnedNonSymlink(
     return { ok: false, reason: "not_socket" };
   }
   const expectedUid = getCurrentUid();
-  if (expectedUid !== null && st.uidVerified && st.uid !== expectedUid) {
+  if (expectedUid === null || !st.uidVerified || st.uid !== expectedUid) {
     return { ok: false, reason: "wrong_owner_uid" };
   }
   if (requireRestrictiveMode && (st.perms & 0o077) !== 0) {
@@ -214,6 +376,13 @@ export function canonicalizePosixPath(rawPath) {
  * is non-symlink (prevents symlinked intermediate ancestor directories).
  */
 export function verifyNoSymlinkAncestors(leafPath, stopAtDir = "/") {
+  const posix = initPosixLibc();
+  if (!posix.supported) {
+    return {
+      ok: false,
+      reason: `unsupported_platform_abi:${posix.reason}`,
+    };
+  }
   const normLeaf = canonicalizePosixPath(leafPath);
   const normStop = canonicalizePosixPath(stopAtDir);
   if (!normLeaf || !normStop) {
@@ -224,6 +393,9 @@ export function verifyNoSymlinkAncestors(leafPath, stopAtDir = "/") {
   while (cur && guard < 64) {
     guard += 1;
     const st = posixLstat(cur);
+    if (st.unsupported) {
+      return { ok: false, reason: st.reason };
+    }
     if (st.exists && st.isSymlink) {
       return { ok: false, reason: "ancestor_symlink_forbidden", path: cur };
     }
@@ -246,6 +418,9 @@ export function verifyNoSymlinkAncestors(leafPath, stopAtDir = "/") {
  *  2) /tmp (must be real dir, non-symlink, sticky bit set or owned by current UID)
  */
 export function getSafeRuntimeRoots() {
+  if (!initPosixLibc().supported) {
+    return [];
+  }
   const env = Cc["@mozilla.org/process/environment;1"].getService(
     Ci.nsIEnvironment
   );

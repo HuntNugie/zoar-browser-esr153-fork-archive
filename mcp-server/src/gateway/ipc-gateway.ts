@@ -1,13 +1,14 @@
 /**
- * Authenticated local IPC ZoarGateway implementation for M5-02.
+ * Authenticated local IPC ZoarGateway implementation (M5-02 + M5-03).
  *
- * Implements the exact ZoarGateway interface from M5-01 with strict M5-02
- * connection-only boundaries:
- * - `getStatus` reflects real authenticated browser IPC status ONLY when
- *   explicit pairing succeeded and the browser validates the credential.
+ * Implements the exact ZoarGateway interface from M5-01 with strict parent-process
+ * permission boundaries:
+ * - Authentication (`pair.request`) and authorization (explicit metadata grant)
+ *   are strictly separated.
+ * - Connection-only agents receive PERMISSION_DENIED from the browser parent
+ *   process on all metadata tools (`workspace_list`, `folder_list`, `tab_list`,
+ *   `tab_get`) until the user explicitly grants scoped read-only access.
  * - NEVER silently falls back to mock fixture data on failure.
- * - All metadata tools (`workspace_list`, `folder_list`, `tab_list`, `tab_get`)
- *   are explicitly rejected with PERMISSION_DENIED until M5-03.
  */
 
 import { ZoarMcpError } from "../errors/codes.js";
@@ -15,17 +16,24 @@ import {
   loadIpcEndpointDescriptor,
   validateManagedSocketPath,
 } from "../client/endpoint.js";
-import { ZoarIpcClient } from "../client/ipc-client.js";
-import type {
-  FolderListInput,
-  FolderListOutput,
-  TabGetInput,
-  TabGetOutput,
-  TabListInput,
-  TabListOutput,
-  WorkspaceListInput,
-  WorkspaceListOutput,
-  ZoarStatusOutput,
+import {
+  ZoarIpcClient,
+  type MetadataPermissionGrantResult,
+} from "../client/ipc-client.js";
+import {
+  FolderListOutputSchema,
+  TabGetOutputSchema,
+  TabListOutputSchema,
+  WorkspaceListOutputSchema,
+  type FolderListInput,
+  type FolderListOutput,
+  type TabGetInput,
+  type TabGetOutput,
+  type TabListInput,
+  type TabListOutput,
+  type WorkspaceListInput,
+  type WorkspaceListOutput,
+  type ZoarStatusOutput,
 } from "../schemas/contracts.js";
 import type { GatewayRequestContext, ZoarGateway } from "./interface.js";
 import { PINNED_SDK_VERSION, SIDECAR_VERSION } from "./mock-gateway.js";
@@ -43,9 +51,6 @@ export interface IpcGatewayOptions {
    */
   readonly autoPairOnce?: boolean;
 }
-
-const METADATA_DENIED_MESSAGE =
-  "Browsing metadata tools are disabled in M5-02 connection-only IPC mode (deferred to M5-03).";
 
 export class IpcZoarGateway implements ZoarGateway {
   readonly #options: IpcGatewayOptions;
@@ -92,12 +97,42 @@ export class IpcZoarGateway implements ZoarGateway {
     return this.#client;
   }
 
+  #requirePairedClient(): ZoarIpcClient {
+    const client = this.#resolveClient();
+    if (!client.isPaired) {
+      throw new ZoarMcpError(
+        "NOT_PAIRED",
+        "Not paired with Zoar Browser. Explicit user pairing approval is required."
+      );
+    }
+    return client;
+  }
+
   async pair(signal: AbortSignal = new AbortController().signal) {
     const client = this.#resolveClient();
     return await client.pair({
       clientLabel: this.#clientLabel,
       clientVersion: this.#clientVersion,
       signal,
+    });
+  }
+
+  async requestMetadataPermission(options: {
+    readonly requestedCapabilities: readonly string[];
+    readonly requestedDurationMs?: number;
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+  }): Promise<MetadataPermissionGrantResult> {
+    const client = this.#requirePairedClient();
+    return await client.requestMetadataPermission({
+      requestedCapabilities: options.requestedCapabilities,
+      signal: options.signal ?? new AbortController().signal,
+      ...(options.requestedDurationMs !== undefined
+        ? { requestedDurationMs: options.requestedDurationMs }
+        : {}),
+      ...(options.timeoutMs !== undefined
+        ? { timeoutMs: options.timeoutMs }
+        : {}),
     });
   }
 
@@ -127,8 +162,18 @@ export class IpcZoarGateway implements ZoarGateway {
       browserConnected: true,
       authenticated: true,
       realProfileAccessed: false,
-      metadataToolsEnabled: false,
-      accessLevel: "connection-only",
+      metadataToolsEnabled: Boolean(remote.metadataToolsEnabled),
+      accessLevel:
+        remote.accessLevel === "read-only-metadata"
+          ? "read-only-metadata"
+          : "connection-only",
+      authorizedCapabilities: Array.isArray(remote.authorizedCapabilities)
+        ? [...remote.authorizedCapabilities]
+        : [],
+      metadataGrantExpiresAt:
+        typeof remote.metadataGrantExpiresAt === "number"
+          ? remote.metadataGrantExpiresAt
+          : null,
       transport: "stdio+unix-ipc",
       sidecarVersion: SIDECAR_VERSION,
       sdkVersion: PINNED_SDK_VERSION,
@@ -138,37 +183,104 @@ export class IpcZoarGateway implements ZoarGateway {
       instanceId: remote.instanceId,
       expiresAt: remote.expiresAt,
       revocationEpoch: remote.revocationEpoch,
-      supportedCapabilities: ["zoar_status"],
+      supportedCapabilities: Array.isArray(remote.supportedCapabilities)
+        ? [...remote.supportedCapabilities]
+        : ["zoar_status"],
       notice: remote.notice,
     };
   }
 
   async listWorkspaces(
-    _input: WorkspaceListInput,
-    _ctx: GatewayRequestContext
+    input: WorkspaceListInput,
+    ctx: GatewayRequestContext
   ): Promise<WorkspaceListOutput> {
-    throw new ZoarMcpError("PERMISSION_DENIED", METADATA_DENIED_MESSAGE);
+    const client = this.#requirePairedClient();
+    const raw = await client.callMetadataOp(
+      "metadata.workspace_list",
+      { limit: input.limit, cursor: input.cursor },
+      ctx.signal
+    );
+    const parsed = WorkspaceListOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ZoarMcpError(
+        "INTERNAL_ERROR",
+        "Malformed workspace_list payload from browser."
+      );
+    }
+    return parsed.data;
   }
 
   async listFolders(
-    _input: FolderListInput,
-    _ctx: GatewayRequestContext
+    input: FolderListInput,
+    ctx: GatewayRequestContext
   ): Promise<FolderListOutput> {
-    throw new ZoarMcpError("PERMISSION_DENIED", METADATA_DENIED_MESSAGE);
+    const client = this.#requirePairedClient();
+    const raw = await client.callMetadataOp(
+      "metadata.folder_list",
+      {
+        workspaceId: input.workspaceId,
+        parentFolderId: input.parentFolderId,
+        includeEmpty: input.includeEmpty,
+        limit: input.limit,
+        cursor: input.cursor,
+      },
+      ctx.signal
+    );
+    const parsed = FolderListOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ZoarMcpError(
+        "INTERNAL_ERROR",
+        "Malformed folder_list payload from browser."
+      );
+    }
+    return parsed.data;
   }
 
   async listTabs(
-    _input: TabListInput,
-    _ctx: GatewayRequestContext
+    input: TabListInput,
+    ctx: GatewayRequestContext
   ): Promise<TabListOutput> {
-    throw new ZoarMcpError("PERMISSION_DENIED", METADATA_DENIED_MESSAGE);
+    const client = this.#requirePairedClient();
+    const raw = await client.callMetadataOp(
+      "metadata.tab_list",
+      {
+        workspaceId: input.workspaceId,
+        folderId: input.folderId,
+        pinned: input.pinned,
+        residency: input.residency,
+        limit: input.limit,
+        cursor: input.cursor,
+      },
+      ctx.signal
+    );
+    const parsed = TabListOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ZoarMcpError(
+        "INTERNAL_ERROR",
+        "Malformed tab_list payload from browser."
+      );
+    }
+    return parsed.data;
   }
 
   async getTab(
-    _input: TabGetInput,
-    _ctx: GatewayRequestContext
+    input: TabGetInput,
+    ctx: GatewayRequestContext
   ): Promise<TabGetOutput> {
-    throw new ZoarMcpError("PERMISSION_DENIED", METADATA_DENIED_MESSAGE);
+    const client = this.#requirePairedClient();
+    const raw = await client.callMetadataOp(
+      "metadata.tab_get",
+      { tabId: input.tabId },
+      ctx.signal
+    );
+    const parsed = TabGetOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ZoarMcpError(
+        "INTERNAL_ERROR",
+        "Malformed tab_get payload from browser."
+      );
+    }
+    return parsed.data;
   }
 
   async close(): Promise<void> {

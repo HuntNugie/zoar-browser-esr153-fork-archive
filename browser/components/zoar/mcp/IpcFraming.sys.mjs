@@ -19,7 +19,8 @@ export const IPC_PROTOCOL_VERSION = 1;
 export const MAX_IPC_FRAME_BYTES = 65_536; // 64 KiB strict upper bound
 export const FRAME_HEADER_BYTES = 4;
 
-const MAX_ID_LENGTH = 64;
+const MAX_ID_LENGTH = 128;
+const MAX_CURSOR_LENGTH = 64;
 const MAX_LABEL_LENGTH = 64;
 const MAX_VERSION_LENGTH = 32;
 const MAX_CREDENTIAL_LENGTH = 128;
@@ -34,10 +35,15 @@ export const ALLOWED_IPC_OPS = Object.freeze(
     "connection.status",
     "connection.ping",
     "connection.disconnect",
+    "permission.request",
+    "metadata.workspace_list",
+    "metadata.folder_list",
+    "metadata.tab_list",
+    "metadata.tab_get",
   ])
 );
 
-export const DEFERRED_METADATA_OPS = Object.freeze(
+export const FORBIDDEN_MUTATION_OR_LEGACY_OPS = Object.freeze(
   new Set([
     "workspace_list",
     "folder_list",
@@ -47,6 +53,20 @@ export const DEFERRED_METADATA_OPS = Object.freeze(
     "folder.list",
     "tab.list",
     "tab.get",
+    "tab.open",
+    "tab.close",
+    "tab.select",
+    "tab.move",
+    "tab.pin",
+    "tab.unload",
+    "folder.create",
+    "folder.rename",
+    "folder.move",
+    "folder.delete",
+    "page.navigate",
+    "page.snapshot",
+    "page.screenshot",
+    "page.eval",
   ])
 );
 
@@ -249,13 +269,12 @@ export function validateIpcRequest(raw) {
     };
   }
 
-  if (DEFERRED_METADATA_OPS.has(raw.op)) {
+  if (FORBIDDEN_MUTATION_OR_LEGACY_OPS.has(raw.op)) {
     return {
       ok: false,
       id,
       code: "PERMISSION_DENIED",
-      message:
-        "Browsing metadata operations are disabled in M5-02 connection-only mode (deferred to M5-03).",
+      message: `Operation '${raw.op}' is not permitted in Zoar P0 read-only metadata IPC.`,
     };
   }
 
@@ -351,8 +370,12 @@ export function validateIpcRequest(raw) {
     };
   }
 
-  // Authenticated operations: connection.status, connection.ping, connection.disconnect
-  const allowedKeys = new Set(["v", "id", "op", "auth"]);
+  // Authenticated operations: connection.*, permission.request, metadata.*
+  const isParamOp =
+    raw.op === "permission.request" || raw.op.startsWith("metadata.");
+  const allowedKeys = isParamOp
+    ? new Set(["v", "id", "op", "auth", "params"])
+    : new Set(["v", "id", "op", "auth"]);
   for (const k of Object.keys(raw)) {
     if (!allowedKeys.has(k)) {
       return {
@@ -417,6 +440,15 @@ export function validateIpcRequest(raw) {
     };
   }
 
+  let validatedParams = null;
+  if (isParamOp) {
+    const paramsResult = validateOpParams(raw.op, raw.params, id);
+    if (!paramsResult.ok) {
+      return paramsResult;
+    }
+    validatedParams = paramsResult.params;
+  }
+
   return {
     ok: true,
     request: Object.freeze({
@@ -430,6 +462,288 @@ export function validateIpcRequest(raw) {
         nonce: auth.nonce,
         timestamp,
       }),
+      ...(validatedParams !== null ? { params: validatedParams } : {}),
     }),
+  };
+}
+
+const CURSOR_RE = /^[A-Za-z0-9_-]+$/;
+const RESIDENCY_SET = new Set(["active", "loaded", "unloaded"]);
+
+function rejectUnexpectedKeys(obj, allowed, id, op) {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.has(k)) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: `Unexpected parameter '${k}' in ${op}.`,
+      };
+    }
+  }
+  return null;
+}
+
+function validateOptionalLimit(val, max, id) {
+  if (val === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (!Number.isInteger(val) || val < 1 || val > max) {
+    return {
+      ok: false,
+      id,
+      code: "INVALID_INPUT",
+      message: `limit must be an integer between 1 and ${max}.`,
+    };
+  }
+  return { ok: true, value: val };
+}
+
+function validateOptionalCursor(val, id) {
+  if (val === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (!isNonEmptyBoundedString(val, MAX_CURSOR_LENGTH, CURSOR_RE)) {
+    return {
+      ok: false,
+      id,
+      code: "INVALID_INPUT",
+      message: "Invalid pagination cursor format.",
+    };
+  }
+  return { ok: true, value: val };
+}
+
+function validateOpParams(op, rawParams, id) {
+  const p = rawParams === undefined ? {} : rawParams;
+  if (!p || typeof p !== "object" || Array.isArray(p)) {
+    return {
+      ok: false,
+      id,
+      code: "INVALID_INPUT",
+      message: `${op} params must be a JSON object.`,
+    };
+  }
+
+  if (op === "permission.request") {
+    const err = rejectUnexpectedKeys(
+      p,
+      new Set(["requestedCapabilities", "requestedDurationMs"]),
+      id,
+      op
+    );
+    if (err) {
+      return err;
+    }
+    if (
+      !Array.isArray(p.requestedCapabilities) ||
+      p.requestedCapabilities.length === 0 ||
+      p.requestedCapabilities.length > 3 ||
+      !p.requestedCapabilities.every(
+        c => typeof c === "string" && c.length > 0 && c.length <= 48
+      )
+    ) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "permission.request requires 1..3 requestedCapabilities.",
+      };
+    }
+    if (
+      p.requestedDurationMs !== undefined &&
+      (typeof p.requestedDurationMs !== "number" ||
+        !Number.isFinite(p.requestedDurationMs) ||
+        p.requestedDurationMs <= 0)
+    ) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "requestedDurationMs must be a positive number.",
+      };
+    }
+    return {
+      ok: true,
+      params: Object.freeze({
+        requestedCapabilities: Object.freeze([...p.requestedCapabilities]),
+        ...(p.requestedDurationMs !== undefined
+          ? { requestedDurationMs: p.requestedDurationMs }
+          : {}),
+      }),
+    };
+  }
+
+  if (op === "metadata.workspace_list") {
+    const err = rejectUnexpectedKeys(p, new Set(["limit", "cursor"]), id, op);
+    if (err) {
+      return err;
+    }
+    const lim = validateOptionalLimit(p.limit, 50, id);
+    if (!lim.ok) {
+      return lim;
+    }
+    const cur = validateOptionalCursor(p.cursor, id);
+    if (!cur.ok) {
+      return cur;
+    }
+    return {
+      ok: true,
+      params: Object.freeze({ limit: lim.value, cursor: cur.value }),
+    };
+  }
+
+  if (op === "metadata.folder_list") {
+    const err = rejectUnexpectedKeys(
+      p,
+      new Set(["workspaceId", "parentFolderId", "includeEmpty", "limit", "cursor"]),
+      id,
+      op
+    );
+    if (err) {
+      return err;
+    }
+    if (!isNonEmptyBoundedString(p.workspaceId, MAX_ID_LENGTH, ID_RE)) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "folder_list requires a valid workspaceId.",
+      };
+    }
+    if (
+      p.parentFolderId !== undefined &&
+      p.parentFolderId !== null &&
+      !isNonEmptyBoundedString(p.parentFolderId, MAX_ID_LENGTH, ID_RE)
+    ) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "Invalid parentFolderId.",
+      };
+    }
+    if (p.includeEmpty !== undefined && typeof p.includeEmpty !== "boolean") {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "includeEmpty must be boolean.",
+      };
+    }
+    const lim = validateOptionalLimit(p.limit, 100, id);
+    if (!lim.ok) {
+      return lim;
+    }
+    const cur = validateOptionalCursor(p.cursor, id);
+    if (!cur.ok) {
+      return cur;
+    }
+    return {
+      ok: true,
+      params: Object.freeze({
+        workspaceId: p.workspaceId,
+        parentFolderId: p.parentFolderId,
+        includeEmpty: p.includeEmpty,
+        limit: lim.value,
+        cursor: cur.value,
+      }),
+    };
+  }
+
+  if (op === "metadata.tab_list") {
+    const err = rejectUnexpectedKeys(
+      p,
+      new Set(["workspaceId", "folderId", "pinned", "residency", "limit", "cursor"]),
+      id,
+      op
+    );
+    if (err) {
+      return err;
+    }
+    if (
+      p.workspaceId !== undefined &&
+      !isNonEmptyBoundedString(p.workspaceId, MAX_ID_LENGTH, ID_RE)
+    ) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "Invalid workspaceId.",
+      };
+    }
+    if (
+      p.folderId !== undefined &&
+      p.folderId !== null &&
+      !isNonEmptyBoundedString(p.folderId, MAX_ID_LENGTH, ID_RE)
+    ) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "Invalid folderId.",
+      };
+    }
+    if (p.pinned !== undefined && typeof p.pinned !== "boolean") {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "pinned must be boolean.",
+      };
+    }
+    if (p.residency !== undefined && !RESIDENCY_SET.has(p.residency)) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "Invalid residency filter.",
+      };
+    }
+    const lim = validateOptionalLimit(p.limit, 50, id);
+    if (!lim.ok) {
+      return lim;
+    }
+    const cur = validateOptionalCursor(p.cursor, id);
+    if (!cur.ok) {
+      return cur;
+    }
+    return {
+      ok: true,
+      params: Object.freeze({
+        workspaceId: p.workspaceId,
+        folderId: p.folderId,
+        pinned: p.pinned,
+        residency: p.residency,
+        limit: lim.value,
+        cursor: cur.value,
+      }),
+    };
+  }
+
+  if (op === "metadata.tab_get") {
+    const err = rejectUnexpectedKeys(p, new Set(["tabId"]), id, op);
+    if (err) {
+      return err;
+    }
+    if (!isNonEmptyBoundedString(p.tabId, MAX_ID_LENGTH, ID_RE)) {
+      return {
+        ok: false,
+        id,
+        code: "INVALID_INPUT",
+        message: "tab_get requires a valid tabId.",
+      };
+    }
+    return {
+      ok: true,
+      params: Object.freeze({ tabId: p.tabId }),
+    };
+  }
+
+  return {
+    ok: false,
+    id,
+    code: "INVALID_INPUT",
+    message: `Unsupported IPC operation: ${op}`,
   };
 }

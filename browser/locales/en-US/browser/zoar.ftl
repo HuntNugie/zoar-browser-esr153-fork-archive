@@ -412,7 +412,14 @@ zoar-mcp-bridge-status-disabled = Disabled — no local IPC listener active.
 zoar-mcp-bridge-status-listening = Listening locally (pairing window closed).
 zoar-mcp-bridge-status-pairing-open = Pairing window open (60s) — waiting for one local client.
 zoar-mcp-bridge-status-pending = Awaiting pairing confirmation in browser chrome.
-zoar-mcp-bridge-status-connected = Connected ({ $count } agent — Connection only).
+zoar-mcp-bridge-status-connected = Connected ({ $count ->
+    [one] 1 agent
+   *[other] { $count } agents
+} — Connection only).
+zoar-mcp-bridge-status-connected-metadata = Connected ({ $count ->
+    [one] 1 agent
+   *[other] { $count } agents
+} — Read-only metadata active).
 zoar-mcp-bridge-private-blocked = Unavailable in Private Browsing windows.
 zoar-mcp-bridge-master-disabled = Unavailable while Zoar Browser experience is inactive in this session.
 zoar-mcp-bridge-ineligible-profile = Unavailable — requires an explicitly provisioned isolated test profile.
@@ -423,4 +430,30 @@ zoar-mcp-bridge-cancel-pair-btn = Cancel pairing
 zoar-mcp-bridge-disconnect = Disconnect
 zoar-mcp-bridge-revoke-all = Revoke all
 zoar-mcp-bridge-agent-scope = Connection only
+
+# M5-03 Minimal Native Metadata Permission Dialog & Grant Controls
+zoar-mcp-perm-title = Allow browser context.
+zoar-mcp-perm-agent-label = Authenticated agent
+zoar-mcp-perm-caps-label = Read-only capabilities
+zoar-mcp-perm-cap-workspaces = Read authorized workspace metadata
+zoar-mcp-perm-cap-folders = Read authorized folder metadata
+zoar-mcp-perm-cap-tabs = Read authorized tab metadata (sanitized origin & title)
+zoar-mcp-perm-scope-label = Workspaces in this window
+zoar-mcp-perm-tabs-limit = Limit to specific tabs (optional)
+zoar-mcp-perm-duration-label = Permission duration
+zoar-mcp-perm-dur-1m = 1 minute
+zoar-mcp-perm-dur-5m = 5 minutes (Recommended)
+zoar-mcp-perm-dur-15m = 15 minutes
+zoar-mcp-perm-explain = Read-only metadata only. This agent cannot read page content, cookies, history, Private Browsing, or change tabs. New tabs and origin changes are excluded automatically.
+zoar-mcp-perm-deny = Deny
+zoar-mcp-perm-allow = Allow access
+zoar-mcp-bridge-allow-context = Allow context
+zoar-mcp-bridge-revoke-metadata = Revoke access
+zoar-mcp-bridge-agent-metadata-active = Read-only metadata ({ $workspaces ->
+    [one] 1 workspace
+   *[other] { $workspaces } workspaces
+}, { $tabs ->
+    [one] 1 tab
+   *[other] { $tabs } tabs
+})
 

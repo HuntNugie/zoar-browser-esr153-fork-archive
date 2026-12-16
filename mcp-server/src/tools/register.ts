@@ -122,7 +122,7 @@ export function registerZoarTools(
     {
       title: "Zoar Sidecar Status",
       description:
-        "Returns Zoar MCP sidecar and mock gateway status. Explicitly reports whether a real browser is connected (always false in M5-01 mock mode).",
+        "Returns Zoar MCP sidecar connection and authorized capability status (mock mode or authenticated local IPC).",
       inputSchema: ZoarStatusInputSchema,
       outputSchema: ZoarStatusOutputSchema,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -151,9 +151,9 @@ export function registerZoarTools(
   server.registerTool(
     "workspace_list",
     {
-      title: "List Zoar Workspaces (Mock)",
+      title: "List Authorized Zoar Workspaces",
       description:
-        "Lists synthetic Zoar workspaces with stable IDs, names, and folder/tab counts. Read-only mock fixture data.",
+        "Lists authorized Zoar workspaces (synthetic in mock mode, or explicitly user-granted read-only workspaces in IPC mode).",
       inputSchema: WorkspaceListInputSchema,
       outputSchema: WorkspaceListOutputSchema,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -182,9 +182,9 @@ export function registerZoarTools(
   server.registerTool(
     "folder_list",
     {
-      title: "List Workspace Folders (Mock)",
+      title: "List Authorized Workspace Folders",
       description:
-        "Lists synthetic root, nested, and empty folders within a requested workspaceId. Read-only mock fixture data.",
+        "Lists authorized root, nested, and empty folders within an authorized workspaceId. Read-only.",
       inputSchema: FolderListInputSchema,
       outputSchema: FolderListOutputSchema,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -213,9 +213,9 @@ export function registerZoarTools(
   server.registerTool(
     "tab_list",
     {
-      title: "List Tabs (Mock)",
+      title: "List Authorized Tabs",
       description:
-        "Lists synthetic tabs with bounded pagination and sanitized URLs/origins (queries, fragments, and credentials stripped). Read-only mock fixture data.",
+        "Lists authorized tabs with bounded pagination and sanitized URLs/origins. Read-only, zero passive pending-tab wakeups.",
       inputSchema: TabListInputSchema,
       outputSchema: TabListOutputSchema,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -244,9 +244,9 @@ export function registerZoarTools(
   server.registerTool(
     "tab_get",
     {
-      title: "Get Tab Metadata (Mock)",
+      title: "Get Authorized Tab Metadata",
       description:
-        "Returns sanitized metadata for a single synthetic tab by stable tabId. Read-only mock fixture data.",
+        "Returns sanitized read-only metadata for a single authorized tab by stable tabId.",
       inputSchema: TabGetInputSchema,
       outputSchema: TabGetOutputSchema,
       annotations: READ_ONLY_ANNOTATIONS,

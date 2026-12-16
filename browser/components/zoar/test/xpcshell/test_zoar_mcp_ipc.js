@@ -37,6 +37,14 @@ const {
 const { cleanupStaleRuntimeFiles } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/mcp/LocalTransport.sys.mjs"
 );
+const {
+  _setPosixPlatformOverrideForTests,
+  getPosixPlatformSupport,
+  getSafeRuntimeRoots,
+  verifyOwnedNonSymlink,
+} = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/mcp/PosixPathSafety.sys.mjs"
+);
 const { ZoarMcpGatewayController } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/mcp/ZoarMcpGateway.sys.mjs"
 );
@@ -449,4 +457,66 @@ add_task(async function test_sec_b3_b4_transport_confinement_and_stale_crash_cle
   Assert.equal(await IOUtils.exists(endpointPath), false, "Stale endpoint.json removed");
 
   Services.prefs.clearUserPref(ISOLATED_PROFILE_PREF);
+});
+
+add_task(async function test_posix_abi_guard_fail_closed() {
+  // 1. Verify genuine Linux x86-64 glibc environment passes ABI + struct stat self-check
+  const realSupport = getPosixPlatformSupport();
+  Assert.equal(realSupport.supported, true, "Linux x86-64 glibc verified");
+  Assert.equal(realSupport.platform, "linux");
+  Assert.ok(realSupport.abi.startsWith("x86_64-"), `Expected x86_64 ABI, got ${realSupport.abi}`);
+  Assert.equal(realSupport.pointerSize, 8, "64-bit pointer size verified");
+  Assert.ok(realSupport.glibcVersion, `glibc version detected: ${realSupport.glibcVersion}`);
+  Assert.equal(realSupport.statLayoutVerified, true, "struct stat '/' self-check passed");
+
+  const tempProfile = PathUtils.join(
+    PathUtils.tempDir,
+    `zoar-abi-guard-${Date.now()}`
+  );
+  await IOUtils.makeDirectory(tempProfile, { permissions: 0o700 });
+  await provisionTestProfile(tempProfile);
+
+  try {
+    const unsupportedCases = [
+      { platform: "macosx", abi: "aarch64-gcc3", pointerSize: 8, expected: "unsupported_os" },
+      { platform: "win", abi: "x86_64-msvc", pointerSize: 8, expected: "unsupported_os" },
+      { platform: "linux", abi: "aarch64-gcc3", pointerSize: 8, expected: "unsupported_arch_abi" },
+      { platform: "linux", abi: "x86-gcc3", pointerSize: 4, expected: "unsupported_arch_abi" },
+      { platform: "linux", abi: "x86_64-gcc3", pointerSize: 8, forceLibcFailure: "unsupported_libc", expected: "unsupported_libc" },
+      { platform: "linux", abi: "x86_64-gcc3", pointerSize: 8, forceLibcFailure: "stat_abi_mismatch", expected: "stat_abi_mismatch" },
+    ];
+
+    for (const c of unsupportedCases) {
+      _setPosixPlatformOverrideForTests(c);
+      const sup = getPosixPlatformSupport();
+      Assert.equal(sup.supported, false, `Must fail closed on ${c.expected}`);
+      Assert.equal(sup.reason, c.expected);
+
+      const statCheck = verifyOwnedNonSymlink(tempProfile, {
+        expectedType: "dir",
+        requireRestrictiveMode: false,
+      });
+      Assert.equal(statCheck.ok, false, "verifyOwnedNonSymlink fails closed on unsupported ABI");
+      Assert.ok(statCheck.reason.startsWith("unsupported_platform_abi:"));
+
+      Assert.deepEqual(getSafeRuntimeRoots(), [], "No runtime roots on unsupported ABI");
+
+      const elig = evaluateMcpProfileEligibility({
+        profileDir: tempProfile,
+        featureFlags: { enabled: true },
+        prefs: Services.prefs,
+      });
+      Assert.equal(elig.eligible, false, "Profile eligibility fails closed on unsupported ABI");
+      Assert.equal(elig.code, "PERMISSION_DENIED");
+      Assert.equal(elig.reason, `unsupported_platform_abi:${c.expected}`);
+
+      const cleanup = await cleanupStaleRuntimeFiles(tempProfile);
+      Assert.equal(cleanup.checked, false, "Startup cleanup skips safely without throwing");
+      Assert.equal(cleanup.skippedReason, `unsupported_platform_abi:${c.expected}`);
+    }
+  } finally {
+    _setPosixPlatformOverrideForTests(null);
+    Services.prefs.clearUserPref(ISOLATED_PROFILE_PREF);
+    await IOUtils.remove(tempProfile, { recursive: true, ignoreAbsent: true });
+  }
 });

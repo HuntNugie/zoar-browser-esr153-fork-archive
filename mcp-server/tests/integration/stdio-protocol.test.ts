@@ -326,7 +326,11 @@ test("protocol negotiation supports older revision 2025-03-26 and graceful SIGTE
     })}\n`
   );
 
-  await new Promise(r => setTimeout(r, 250));
+  // Wait deterministically until initialize response arrives (so SIGTERM handler is registered)
+  const waitStart = Date.now();
+  while (stdoutLines.length === 0 && Date.now() - waitStart < 3000) {
+    await new Promise(r => setTimeout(r, 25));
+  }
   child.kill("SIGTERM");
 
   const exitCode = await new Promise<number | null>(resolve => {

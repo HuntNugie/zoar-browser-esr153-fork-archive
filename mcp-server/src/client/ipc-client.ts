@@ -49,15 +49,30 @@ export interface BrowserConnectionStatus {
   readonly browserConnected: true;
   readonly authenticated: true;
   readonly realProfileAccessed: false;
-  readonly metadataToolsEnabled: false;
-  readonly accessLevel: "connection-only";
+  readonly metadataToolsEnabled: boolean;
+  readonly accessLevel: "connection-only" | "read-only-metadata";
   readonly agentId: string;
   readonly claimedLabel: string;
   readonly instanceId: string;
   readonly capabilities: readonly string[];
+  readonly authorizedCapabilities?: readonly string[];
+  readonly supportedCapabilities?: readonly string[];
+  readonly metadataGrantExpiresAt?: number | null;
   readonly expiresAt: number;
   readonly revocationEpoch: number;
   readonly notice: string;
+}
+
+export interface MetadataPermissionGrantResult {
+  readonly granted: true;
+  readonly grantId: string;
+  readonly agentId: string;
+  readonly capabilities: readonly string[];
+  readonly workspaceCount: number;
+  readonly tabCount: number;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly revocationEpoch: number;
 }
 
 interface PendingRpc {
@@ -298,7 +313,10 @@ export class ZoarIpcClient {
     });
   }
 
-  #unwrapResponse(resp: Record<string, unknown>): Record<string, unknown> {
+  #unwrapResponse(
+    resp: Record<string, unknown>,
+    { clearGrantOnAuthFailure = false }: { clearGrantOnAuthFailure?: boolean } = {}
+  ): Record<string, unknown> {
     if (resp.ok === true && resp.result && typeof resp.result === "object") {
       return resp.result as Record<string, unknown>;
     }
@@ -312,9 +330,10 @@ export class ZoarIpcClient {
         ? errObj.message
         : "IPC request rejected by Zoar Browser.";
     if (
-      code === "PERMISSION_DENIED" ||
-      code === "APPROVAL_EXPIRED" ||
-      code === "BRIDGE_DISABLED"
+      code === "BRIDGE_DISABLED" ||
+      code === "NOT_PAIRED" ||
+      (clearGrantOnAuthFailure &&
+        (code === "PERMISSION_DENIED" || code === "APPROVAL_EXPIRED"))
     ) {
       this.#grant = null;
     }
@@ -404,7 +423,7 @@ export class ZoarIpcClient {
       },
       { signal }
     );
-    const result = this.#unwrapResponse(resp);
+    const result = this.#unwrapResponse(resp, { clearGrantOnAuthFailure: true });
     return result as unknown as BrowserConnectionStatus;
   }
 
@@ -416,7 +435,60 @@ export class ZoarIpcClient {
       },
       { signal }
     );
-    return this.#unwrapResponse(resp);
+    return this.#unwrapResponse(resp, { clearGrantOnAuthFailure: true });
+  }
+
+  async requestMetadataPermission(options: {
+    readonly requestedCapabilities: readonly string[];
+    readonly requestedDurationMs?: number;
+    readonly signal: AbortSignal;
+    readonly timeoutMs?: number;
+  }): Promise<MetadataPermissionGrantResult> {
+    const params: Record<string, unknown> = {
+      requestedCapabilities: [...options.requestedCapabilities],
+    };
+    if (options.requestedDurationMs !== undefined) {
+      params.requestedDurationMs = options.requestedDurationMs;
+    }
+    const resp = await this.sendRawRequest(
+      {
+        op: "permission.request",
+        auth: this.#buildAuthBlock(),
+        params,
+      },
+      {
+        signal: options.signal,
+        timeoutMs: options.timeoutMs ?? DEFAULT_PAIRING_TIMEOUT_MS,
+      }
+    );
+    const result = this.#unwrapResponse(resp, { clearGrantOnAuthFailure: false });
+    return result as unknown as MetadataPermissionGrantResult;
+  }
+
+  async callMetadataOp(
+    op:
+      | "metadata.workspace_list"
+      | "metadata.folder_list"
+      | "metadata.tab_list"
+      | "metadata.tab_get",
+    params: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<Record<string, unknown>> {
+    const cleanParams: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined) {
+        cleanParams[k] = v;
+      }
+    }
+    const resp = await this.sendRawRequest(
+      {
+        op,
+        auth: this.#buildAuthBlock(),
+        params: cleanParams,
+      },
+      { signal }
+    );
+    return this.#unwrapResponse(resp, { clearGrantOnAuthFailure: false });
   }
 
   async disconnect(signal: AbortSignal): Promise<void> {
