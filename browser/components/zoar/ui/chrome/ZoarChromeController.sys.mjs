@@ -64,6 +64,7 @@ export class ZoarChromeController {
   #dock;
   #radial;
   #tabStrip;
+  #earlyChrome;
   #signal;
   #accessibilityColors;
   #running = false;
@@ -74,14 +75,23 @@ export class ZoarChromeController {
   #islandSheets = [];
   #cleanup = [];
 
-  constructor(window, repository, signal, commands) {
+  constructor(window, repository, signal, commands, earlyChrome = null) {
     this.#window = window;
     this.#repository = repository;
     this.#signal = signal;
     this.#commands = commands;
+    this.#earlyChrome = earlyChrome;
     this.#tabStrip = new ZoarTabStrip(window, commands, error =>
       this.#fallback(error)
     );
+  }
+
+  #releaseEarlyChrome() {
+    if (this.#earlyChrome) {
+      const early = this.#earlyChrome;
+      this.#earlyChrome = null;
+      early.rollback();
+    }
   }
 
   start() {
@@ -93,6 +103,7 @@ export class ZoarChromeController {
       !win.toolbar?.visible ||
       !win.gBrowserInit?.delayedStartupFinished
     ) {
+      this.#releaseEarlyChrome();
       return;
     }
 
@@ -103,12 +114,13 @@ export class ZoarChromeController {
     if (
       document.documentURI !== "chrome://browser/content/browser.xhtml" ||
       this.#root.hasAttribute("taskbartab") ||
-      this.#toolbox?.hasAttribute(MARKER) ||
+      (this.#toolbox?.hasAttribute(MARKER) && !this.#earlyChrome?.ownsMarker) ||
       this.#navBar?.parentElement !== this.#toolbox ||
       !document.getElementById("TabsToolbar") ||
       !win.gURLBar ||
       win.gURLBar !== document.getElementById("urlbar")
     ) {
+      this.#releaseEarlyChrome();
       return;
     }
 
@@ -169,8 +181,7 @@ export class ZoarChromeController {
         THEME_PREF,
         ZOAR_THEME_IDS.system
       );
-      const canPresent =
-        (health === "ready" || health === "recovered") &&
+      const uiEligible =
         !this.#customizing &&
         !this.#window.fullScreen &&
         !this.#window.PointerLock?.isActive &&
@@ -178,6 +189,19 @@ export class ZoarChromeController {
         !SUSPEND_ATTRIBUTES.some(attr => this.#root.hasAttribute(attr)) &&
         SUPPORTED_THEME_IDS.has(themeId) &&
         nav.effective.anyCustomUi;
+
+      if (
+        health === "loading" &&
+        uiEligible &&
+        this.#earlyChrome &&
+        !this.#baseMounted
+      ) {
+        // Retain pre-first-paint Zoar chrome seamlessly until WorkspaceRepository settles.
+        return;
+      }
+
+      const canPresent =
+        (health === "ready" || health === "recovered") && uiEligible;
 
       if (!canPresent) {
         this.#unmountAll();
@@ -194,12 +218,18 @@ export class ZoarChromeController {
         this.#unmountIsland();
       }
       this.#syncNavigation();
+      if (!this.#commands) {
+        this.#releaseEarlyChrome();
+      }
     } catch (error) {
       this.#fallback(error);
     }
   };
 
   loadStyleSheet(uri) {
+    if (this.#earlyChrome?.claimSheet(uri)) {
+      return;
+    }
     this.#window.windowUtils.loadSheetUsingURIString(
       uri,
       Ci.nsIDOMWindowUtils.AUTHOR_SHEET
@@ -233,13 +263,15 @@ export class ZoarChromeController {
   }
 
   #mountIsland() {
-    if (this.#toolbox.hasAttribute(MARKER)) {
+    const adoptedMarker = this.#earlyChrome?.ownsMarker ?? false;
+    if (this.#toolbox.hasAttribute(MARKER) && !adoptedMarker) {
       throw new Error("Zoar chrome marker is already in use");
     }
     for (const uri of ISLAND_STYLESHEETS) {
       this.#islandSheets.push(uri);
       this.loadStyleSheet(uri);
     }
+    this.#earlyChrome?.claimMarker();
     this.#toolbox.setAttribute(MARKER, "");
     this.#islandMounted = true;
 
@@ -253,11 +285,17 @@ export class ZoarChromeController {
     ) {
       throw new Error("Zoar chrome styles could not be applied");
     }
-    this.#islandSurface = this.#window.document.createXULElement("box");
-    this.#islandSurface.id = "zoar-flex-island-surface";
-    this.#islandSurface.setAttribute("aria-hidden", "true");
-    this.#islandSurface.setAttribute("skipintoolbarset", "true");
-    this.#navBar.append(this.#islandSurface);
+    const adoptedSurface = this.#earlyChrome?.claimIslandSurface();
+    if (adoptedSurface?.isConnected && adoptedSurface.parentNode === this.#navBar) {
+      this.#islandSurface = adoptedSurface;
+    } else {
+      adoptedSurface?.remove();
+      this.#islandSurface = this.#window.document.createXULElement("box");
+      this.#islandSurface.id = "zoar-flex-island-surface";
+      this.#islandSurface.setAttribute("aria-hidden", "true");
+      this.#islandSurface.setAttribute("skipintoolbarset", "true");
+      this.#navBar.append(this.#islandSurface);
+    }
 
     const win = this.#window;
     const urlbar = win.gURLBar;
@@ -335,8 +373,14 @@ export class ZoarChromeController {
     }
     try {
       const snapshot = this.#commands.getSnapshot();
+      if (!snapshot || snapshot.health === "loading") {
+        // Wait for the initial ZoarCommands snapshot before releasing early
+        // pre-first-paint atlas/tab-strip state to avoid a 1-frame flash.
+        return;
+      }
       if (!canShowAtlas(snapshot)) {
         this.#unmountNavigation();
+        this.#releaseEarlyChrome();
         return;
       }
 
@@ -363,7 +407,7 @@ export class ZoarChromeController {
               radial: Boolean(this.#radial),
             })
           );
-          this.#atlas.mount();
+          this.#atlas.mount(this.#earlyChrome?.claimAtlasButton() ?? null);
         }
       } else if (this.#atlas) {
         try {
@@ -436,6 +480,7 @@ export class ZoarChromeController {
       }
 
       // Tab strip & AppMenu controls (automatically yields to native strip when zeroTab is off or blocked)
+      this.#earlyChrome?.claimStripHidden();
       if (!this.#tabStrip.mounted) {
         this.#tabStrip.mount();
       }
@@ -443,6 +488,7 @@ export class ZoarChromeController {
 
       // Unified native <keyset id="zoar-keyset"> for active Zoar shortcuts
       this.#syncKeyset();
+      this.#releaseEarlyChrome();
     } catch (error) {
       this.#fallback(error);
     }
@@ -544,6 +590,7 @@ export class ZoarChromeController {
       this.#baseMounted = false;
     }
     this.#removeStyleSheets(this.#baseSheets);
+    this.#releaseEarlyChrome();
   }
 
   #stop = () => {

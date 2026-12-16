@@ -7,6 +7,7 @@ import { ensureZoarAboutSettingsRegistered } from "moz-src:///browser/components
 import { FirefoxTabAdapter } from "moz-src:///browser/components/zoar/adapters/firefox/FirefoxTabAdapter.sys.mjs";
 import { TabRegistry } from "moz-src:///browser/components/zoar/tabs/TabRegistry.sys.mjs";
 import { ZoarChromeController } from "moz-src:///browser/components/zoar/ui/chrome/ZoarChromeController.sys.mjs";
+import { mountEarlyZoarChrome } from "moz-src:///browser/components/zoar/ui/chrome/ZoarEarlyChrome.sys.mjs";
 
 const lazy = {};
 
@@ -19,6 +20,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 export class ZoarWindowLifecycle {
   #windows = new WeakMap();
+  #earlyChrome = new WeakMap();
   #profile;
   #waitForSessionStore;
 
@@ -30,6 +32,41 @@ export class ZoarWindowLifecycle {
     this.#waitForSessionStore = waitForSessionStore;
   }
 
+  prepareEarlyPaint(window) {
+    if (
+      !window ||
+      window.closed ||
+      this.#earlyChrome.has(window) ||
+      this.#windows.has(window) ||
+      this.#profile.isShutdown
+    ) {
+      return;
+    }
+    try {
+      const early = mountEarlyZoarChrome(window);
+      if (early) {
+        this.#earlyChrome.set(window, early);
+      }
+    } catch (error) {
+      this.#rollbackEarlyChrome(window);
+      console.warn("Zoar early paint preparation failed", error);
+    }
+  }
+
+  #takeEarlyChrome(window) {
+    if (!window) {
+      return null;
+    }
+    const early = this.#earlyChrome.get(window) ?? null;
+    this.#earlyChrome.delete(window);
+    return early;
+  }
+
+  #rollbackEarlyChrome(window) {
+    const early = this.#takeEarlyChrome(window);
+    early?.rollback();
+  }
+
   init(window) {
     // Register about:zoar-settings even when zoar.enabled=false so users can
     // always reach Zoar Focus Settings & Recovery cleanly.
@@ -39,12 +76,17 @@ export class ZoarWindowLifecycle {
     if (window?.docShell && !lazy.PrivateBrowsingUtils.isWindowPrivate(window)) {
       void lazy.ZoarMcpGateway.cleanupStaleOnStartup();
     }
-    if (window.closed || !window.gBrowser || this.#windows.has(window)) {
+    if (this.#windows.has(window)) {
+      return;
+    }
+    if (window.closed || !window.gBrowser) {
+      this.#rollbackEarlyChrome(window);
       return;
     }
 
     try {
       if (!this.#profile.ensureInitialized()) {
+        this.#rollbackEarlyChrome(window);
         return;
       }
       const lifetime = new AbortController();
@@ -120,19 +162,27 @@ export class ZoarWindowLifecycle {
         }
         state.phase = "ready";
         if (state.commands && state.workspaceRepository) {
+          const earlyChrome = this.#takeEarlyChrome(window);
           try {
             new ZoarChromeController(
               window,
               state.workspaceRepository,
               signal,
-              state.commands
+              state.commands,
+              earlyChrome
             ).start();
           } catch (error) {
+            earlyChrome?.rollback();
             console.warn("Zoar chrome could not initialize", error);
           }
+        } else {
+          this.#rollbackEarlyChrome(window);
         }
+      } else {
+        this.#rollbackEarlyChrome(windowRef.deref());
       }
     } catch (error) {
+      this.#rollbackEarlyChrome(windowRef.deref());
       if (!signal.aborted) {
         state.phase = "failed";
         state.lifetime.abort();
@@ -144,6 +194,7 @@ export class ZoarWindowLifecycle {
   }
 
   uninit(window) {
+    this.#rollbackEarlyChrome(window);
     const state = this.#windows.get(window);
     // Keep a weak tombstone even when unload happens before init.
     this.#windows.set(window, null);

@@ -114,27 +114,22 @@ export class TabAtlasController {
     this.#getCapabilities = getCapabilities;
   }
 
-  mount() {
+  mount(adoptedSlot = null) {
     const doc = this.#document;
     const widgets = doc.getElementById("nav-bar-customization-target");
     const address = doc.getElementById("urlbar-container");
+    const existingButton = doc.getElementById("zoar-atlas-button");
+    const adopting =
+      Boolean(adoptedSlot?.button) &&
+      adoptedSlot.button === existingButton &&
+      existingButton.isConnected;
     if (
       widgets?.parentNode !== this.#navBar ||
       address?.parentNode !== widgets ||
-      doc.getElementById("zoar-atlas-button")
+      (existingButton && !adopting)
     ) {
       throw new Error("Tab Atlas toolbar slot is unavailable");
     }
-    const button = (this.#button = doc.createXULElement("toolbarbutton"));
-    button.id = "zoar-atlas-button";
-    button.className = "toolbarbutton-1 tabbable";
-    button.setAttribute("skipintoolbarset", "true");
-    button.setAttribute("overflows", "false");
-    button.setAttribute("aria-expanded", "false");
-    button.setAttribute("aria-haspopup", "dialog");
-    doc.l10n.addResourceIds([FLUENT_RESOURCE]);
-    this.#localized = true;
-    doc.l10n.setAttributes(button, "zoar-atlas-toggle");
     const extensions = doc.getElementById("unified-extensions-button");
     const anchor =
       extensions?.parentNode === widgets &&
@@ -142,7 +137,26 @@ export class TabAtlasController {
         this.#window.Node.DOCUMENT_POSITION_FOLLOWING)
         ? extensions
         : address;
-    anchor.after(button);
+    let button;
+    if (adopting) {
+      button = this.#button = adoptedSlot.button;
+      this.#localized = Boolean(adoptedSlot.localized);
+      if (button.previousElementSibling !== anchor) {
+        anchor.after(button);
+      }
+    } else {
+      button = this.#button = doc.createXULElement("toolbarbutton");
+      button.id = "zoar-atlas-button";
+      button.className = "toolbarbutton-1 tabbable";
+      button.setAttribute("skipintoolbarset", "true");
+      button.setAttribute("overflows", "false");
+      button.setAttribute("aria-expanded", "false");
+      button.setAttribute("aria-haspopup", "dialog");
+      doc.l10n.addResourceIds([FLUENT_RESOURCE]);
+      this.#localized = true;
+      doc.l10n.setAttributes(button, "zoar-atlas-toggle");
+      anchor.after(button);
+    }
     if (
       this.#window
         .getComputedStyle(button)
@@ -153,6 +167,13 @@ export class TabAtlasController {
     }
     button.addEventListener("command", this.#toggle);
     this.#unregister = this.#coordinator?.register(() => this.close());
+    if (adopting && adoptedSlot.pendingOpen) {
+      this.#window.queueMicrotask(() => {
+        if (!this.#destroyed && !this.#scope) {
+          this.open();
+        }
+      });
+    }
   }
 
   destroy() {

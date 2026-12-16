@@ -43,6 +43,10 @@ export class ZoarProfileLifecycle {
     return this.#lifetime !== null && !this.#shutdown;
   }
 
+  get isShutdown() {
+    return this.#shutdown;
+  }
+
   get tabIdentityManager() {
     if (!this.initialized) {
       return null;
