@@ -161,14 +161,18 @@ add_task(async function test_account_promo_does_not_hide_native_account_status()
   // Mount a copy of the real App Menu view so CSS can be exercised without
   // opening the menu, loading promotion services, or changing account state.
   const source = PanelUI.mainView;
-  const view = document.importNode(source, false);
+  const view = document.createXULElement("panelview");
+  view.id = source.id;
   const status = document.importNode(
     source.querySelector("#appMenu-fxa-status2"),
     false
   );
   view.append(status);
-  document.documentElement.append(view);
+  const root = document.documentElement;
+  const disabled = root.getAttribute("fxadisabled");
   try {
+    root.removeAttribute("fxadisabled");
+    root.append(view);
     status.removeAttribute("fxastatus");
     Assert.equal(
       getComputedStyle(status).display,
@@ -185,6 +189,9 @@ add_task(async function test_account_promo_does_not_hide_native_account_status()
     }
   } finally {
     view.remove();
+    if (disabled !== null) {
+      root.setAttribute("fxadisabled", disabled);
+    }
   }
 });
 

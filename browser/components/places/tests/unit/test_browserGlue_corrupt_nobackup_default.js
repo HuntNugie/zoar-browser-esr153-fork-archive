@@ -41,7 +41,7 @@ add_task(async function () {
   });
 
   let chanTitle = AppConstants.NIGHTLY_BUILD
-    ? "Firefox Nightly Resources"
-    : "Mozilla Firefox";
+    ? "Mozilla Developer Resources"
+    : "Mozilla Resources";
   Assert.equal(bm.title, chanTitle, "Default bookmarks folder restored.");
 });
