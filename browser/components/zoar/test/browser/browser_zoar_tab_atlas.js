@@ -556,7 +556,8 @@ add_task(async function test_atlas_black_shell_narrow_and_accessibility() {
     }
     await TestUtils.waitForCondition(() => toggle(win));
     const privateWin = await atlasWindow({ private: true });
-    Assert.ok(!toggle(privateWin));
+    Assert.ok(toggle(privateWin), "Private navigation has an independent toolbar button");
+    Assert.equal(ZoarWindow.getWorkspaceRepository(privateWin), null);
     await BrowserTestUtils.closeWindow(privateWin);
   } finally {
     await SpecialPowers.popPrefEnv();

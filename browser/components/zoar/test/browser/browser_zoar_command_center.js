@@ -363,7 +363,11 @@ add_task(
           .getAttribute("data-l10n-id") === "zoar-command-empty"
     );
     Assert.ok(!center(other) && !center(privateWin));
-    Assert.ok(!get(privateWin, "zoar-atlas-button"));
+    Assert.ok(
+      get(privateWin, "zoar-atlas-button"),
+      "Window-local private navigation is available without the Command Center"
+    );
+    Assert.equal(ZoarWindow.getCommands(privateWin), null);
     EventUtils.synthesizeKey("KEY_Escape", {}, win);
     Assert.equal(win.document.activeElement, get(win, "zoar-atlas-button"));
 

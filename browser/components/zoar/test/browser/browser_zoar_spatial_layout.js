@@ -579,9 +579,10 @@ add_task(
       "Private browsing window does not expose permanent workspace commands"
     );
     Assert.ok(
-      !priv.document.getElementById("zoar-atlas-button"),
-      "Private browsing window does not mount permanent Tab Atlas"
+      priv.document.getElementById("zoar-atlas-button"),
+      "Private tab navigation remains usable without permanent spatial state"
     );
+    Assert.equal(ZoarWindow.getWorkspaceRepository(priv), null);
 
     await BrowserTestUtils.closeWindow(priv);
     await BrowserTestUtils.closeWindow(other);
