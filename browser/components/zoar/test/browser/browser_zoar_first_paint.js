@@ -143,6 +143,14 @@ add_task(async function test_private_zoar_chrome_first_paint_and_popup_isolation
     privSurface,
     "Private window mounts Flex Island surface before first paint"
   );
+  Assert.equal(
+    priv
+      .getComputedStyle(priv.document.documentElement)
+      .getPropertyValue("--tabpanel-background-color")
+      .trim(),
+    "#14101d",
+    "The private content backdrop uses Zoar before the page renders"
+  );
   Assert.ok(
     privAtlas?.hasAttribute("data-zoar-early-slot"),
     "Private tab navigation is available before first paint"
