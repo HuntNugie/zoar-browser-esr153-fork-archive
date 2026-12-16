@@ -163,12 +163,12 @@ add_task(async function test_focus_settings_overview_search_routing_and_switcher
   const browser = await openFocusSettings(win);
   const doc = browser.contentDocument;
 
-  // 1. Pure Focus Overview: centered, zero sidebar, 6 categories, Advanced Firefox link
+  // 1. Pure Focus Overview: centered, zero sidebar, 7 implemented categories, Advanced Firefox link
   Assert.ok(doc.getElementById("zoar-focus-overview"), "Overview rendered");
   Assert.equal(
     doc.querySelectorAll("#zoar-focus-category-grid [data-focus-category]").length,
-    6,
-    "Exactly 6 implemented categories on overview"
+    7,
+    "Exactly 7 implemented categories on overview (including AI & Agents)"
   );
   Assert.ok(
     !doc.querySelector("#categories"),

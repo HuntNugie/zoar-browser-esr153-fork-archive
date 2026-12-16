@@ -47,6 +47,7 @@ import {
   ZoarPermissionGateway,
   getWindowOuterId,
 } from "moz-src:///browser/components/zoar/mcp/ZoarPermissionGateway.sys.mjs";
+import { McpAuditLog } from "moz-src:///browser/components/zoar/mcp/McpAuditLog.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -79,6 +80,43 @@ function safeProfileDir() {
   }
 }
 
+function opToAuditAction(op) {
+  switch (op) {
+    case "connection.status":
+      return "tool.zoar_status";
+    case "metadata.workspace_list":
+      return "tool.workspace_list";
+    case "metadata.folder_list":
+      return "tool.folder_list";
+    case "metadata.tab_list":
+      return "tool.tab_list";
+    case "metadata.tab_get":
+      return "tool.tab_get";
+    case "connection.disconnect":
+      return "agent.disconnected";
+    default:
+      return null;
+  }
+}
+
+function errorCodeToAuditOutcome(code, stopped = false) {
+  if (stopped || code === "EMERGENCY_STOP" || code === "BRIDGE_DISABLED") {
+    return "stopped";
+  }
+  if (
+    code === "APPROVAL_EXPIRED" ||
+    code === "EXPIRED" ||
+    code === "CREDENTIAL_EXPIRED" ||
+    code === "PAIRING_EXPIRED"
+  ) {
+    return "expired";
+  }
+  if (code === "REVOKED") {
+    return "revoked";
+  }
+  return "denied";
+}
+
 export class ZoarMcpGatewayController {
   #instanceId;
   #profileHash;
@@ -90,9 +128,12 @@ export class ZoarMcpGatewayController {
   #pairingService;
   #connectionRegistry;
   #permissionGateway;
+  #auditLog;
   #transport = null;
   #enabled = false;
   #shuttingDown = false;
+  #emergencyStopEpoch = 0;
+  #lastEmergencyStopAt = null;
   #observersRegistered = false;
   #startupCleaned = false;
   #listeners = new Set();
@@ -117,6 +158,7 @@ export class ZoarMcpGatewayController {
     metadataGrantTtlMs = undefined,
     metadataMinTtlMs = undefined,
     metadataPromptTtlMs = undefined,
+    auditMaxEntries = undefined,
     snapshotResolver = undefined,
     pairingPrompter = null,
     permissionPrompter = null,
@@ -130,6 +172,7 @@ export class ZoarMcpGatewayController {
     this.#profileHash = sha256Hex(
       `${this.#profileDir || "ephemeral"}:${this.#instanceId}`
     ).slice(0, 24);
+    this.#auditLog = new McpAuditLog({ maxEntries: auditMaxEntries });
 
     this.#credentialService = new CredentialService({
       instanceId: this.#instanceId,
@@ -191,6 +234,28 @@ export class ZoarMcpGatewayController {
     return this.#permissionGateway;
   }
 
+  get auditLog() {
+    return this.#auditLog;
+  }
+
+  getActivityLog(options = {}) {
+    return this.#auditLog.list(options);
+  }
+
+  clearActivityLog() {
+    const cleared = this.#auditLog.clear();
+    this.#emitChange();
+    return { ok: true, cleared };
+  }
+
+  #recordAudit(entry) {
+    try {
+      this.#auditLog.record(entry);
+    } catch {
+      // Never allow audit failure to break fail-closed security paths.
+    }
+  }
+
   #resolveProfileDir() {
     if (!this.#profileDir) {
       this.#profileDir = safeProfileDir();
@@ -227,57 +292,90 @@ export class ZoarMcpGatewayController {
    * Returns safe, secret-free UI state for trusted chrome controls.
    */
   getUiState(window = null) {
+    const now = Date.now();
     const eligibility = this.checkEligibility(window);
     const grants = this.#credentialService.listActiveGrants();
     const pending = this.#pairingService.listPending();
     const pairingWindow = this.#pairingService.getWindowState();
     const desc = this.#transport?.getDescriptor() ?? null;
+    const connectedAgents = Object.freeze(
+      grants.map(g => {
+        const metaSummary =
+          this.#permissionGateway.grantService.getSummaryForAgent(g.agentId);
+        const metadataGrant = metaSummary
+          ? Object.freeze({
+              ...metaSummary,
+              remainingMs: Math.max(0, metaSummary.expiresAt - now),
+            })
+          : null;
+        return Object.freeze({
+          agentId: g.agentId,
+          claimedLabel: g.claimedLabel,
+          capabilities: g.capabilities,
+          issuedAt: g.issuedAt,
+          expiresAt: g.expiresAt,
+          remainingMs: Math.max(0, g.expiresAt - now),
+          status: metadataGrant ? "metadata_active" : "connection_only",
+          metadataGrant,
+        });
+      })
+    );
+    const metadataGrantCount = connectedAgents.filter(a =>
+      Boolean(a.metadataGrant)
+    ).length;
+    const pendingPermissions = Object.freeze(
+      this.#permissionGateway.grantService.listPending().map(p =>
+        Object.freeze({
+          requestId: p.requestId,
+          agentId: p.agentId,
+          claimedLabel: p.claimedLabel,
+          requestedCapabilities: p.requestedCapabilities,
+          expiresAt: p.expiresAt,
+          remainingMs: Math.max(0, p.expiresAt - now),
+        })
+      )
+    );
+    const pendingPairings = Object.freeze(
+      pending.map(p =>
+        Object.freeze({
+          pairingId: p.pairingId,
+          generation: p.generation,
+          claimedLabel: p.claimedLabel,
+          expiresAt: p.expiresAt,
+          remainingMs: Math.max(0, p.expiresAt - now),
+        })
+      )
+    );
     return Object.freeze({
       enabled: this.#enabled,
       eligibility,
-      mode: "connection-only",
+      mode: metadataGrantCount > 0 ? "read-only-metadata" : "connection-only",
       transport: desc?.transport ?? null,
       socketPath: desc?.socketPath ?? null,
       endpointPath: desc?.endpointPath ?? null,
       instanceId: this.#instanceId,
       revocationEpoch: this.#credentialService.revocationEpoch,
+      emergencyStopEpoch: this.#emergencyStopEpoch,
+      lastEmergencyStopAt: this.#lastEmergencyStopAt,
       activeConnectionCount: this.#connectionRegistry.activeCount,
-      pairingWindow,
-      connectedAgents: Object.freeze(
-        grants.map(g =>
-          Object.freeze({
-            agentId: g.agentId,
-            claimedLabel: g.claimedLabel,
-            capabilities: g.capabilities,
-            issuedAt: g.issuedAt,
-            expiresAt: g.expiresAt,
-            metadataGrant: this.#permissionGateway.grantService.getSummaryForAgent(
-              g.agentId
-            ),
+      accessSummary: Object.freeze({
+        connectedCount: connectedAgents.length,
+        metadataGrantCount,
+        pendingCount: pendingPairings.length + pendingPermissions.length,
+        activeConnectionCount: this.#connectionRegistry.activeCount,
+      }),
+      pairingWindow: pairingWindow?.open
+        ? Object.freeze({
+            ...pairingWindow,
+            remainingMs: Math.max(0, (pairingWindow.expiresAt || 0) - now),
           })
-        )
-      ),
-      pendingPermissions: Object.freeze(
-        this.#permissionGateway.grantService.listPending().map(p =>
-          Object.freeze({
-            requestId: p.requestId,
-            agentId: p.agentId,
-            claimedLabel: p.claimedLabel,
-            requestedCapabilities: p.requestedCapabilities,
-            expiresAt: p.expiresAt,
-          })
-        )
-      ),
-      pendingPairings: Object.freeze(
-        pending.map(p =>
-          Object.freeze({
-            pairingId: p.pairingId,
-            generation: p.generation,
-            claimedLabel: p.claimedLabel,
-            expiresAt: p.expiresAt,
-          })
-        )
-      ),
+        : pairingWindow,
+      connectedAgents,
+      pendingPermissions,
+      pendingPairings,
+      activityCount: this.#auditLog.count,
+      activityMaxEntries: this.#auditLog.maxEntries,
+      recentActivity: this.#auditLog.list({ limit: 40 }),
     });
   }
 
@@ -466,6 +564,13 @@ export class ZoarMcpGatewayController {
       durationMs,
       contextId,
     });
+    if (opened.ok) {
+      this.#recordAudit({
+        action: "pairing.window_opened",
+        outcome: "allowed",
+        reasonCode: "OK",
+      });
+    }
     this.#emitChange();
     return opened;
   }
@@ -474,9 +579,17 @@ export class ZoarMcpGatewayController {
     code = "USER_DENIED",
     message = "Pairing window was closed."
   ) {
+    const wasOpen = this.#pairingService.getWindowState().open;
     this.#closeAllDialogs();
     this.#detachPairingWindowWatchers();
     this.#pairingService.closePairingWindow(code, message);
+    if (wasOpen) {
+      this.#recordAudit({
+        action: "pairing.window_closed",
+        outcome: errorCodeToAuditOutcome(code),
+        reasonCode: code,
+      });
+    }
     this.#emitChange();
   }
 
@@ -497,6 +610,11 @@ export class ZoarMcpGatewayController {
     // SEC-B1: Enforce fail-closed profile & master-switch eligibility BEFORE creating listener.
     const eligibility = this.checkEligibility(window);
     if (!eligibility.eligible) {
+      this.#recordAudit({
+        action: "bridge.enabled",
+        outcome: "denied",
+        reasonCode: eligibility.code || "PERMISSION_DENIED",
+      });
       return {
         ok: false,
         code: eligibility.code,
@@ -540,6 +658,11 @@ export class ZoarMcpGatewayController {
       const descriptor = await this.#transport.start();
       this.#enabled = true;
       this.#registerShutdownObservers();
+      this.#recordAudit({
+        action: "bridge.enabled",
+        outcome: "allowed",
+        reasonCode: "OK",
+      });
       this.#emitChange();
       return { ok: true, descriptor };
     } catch (err) {
@@ -561,6 +684,9 @@ export class ZoarMcpGatewayController {
    */
   disable(reason = "bridge_disabled") {
     const wasEnabled = this.#enabled || this.#transport !== null;
+    const activeAgents = this.#credentialService.listActiveGrants().length;
+    const activeConns = this.#connectionRegistry.activeCount;
+    const pendingReqs = this.#connectionRegistry.totalPending;
     this.#enabled = false;
     this.#closeAllDialogs();
     this.#closeAllPermissionDialogs();
@@ -569,7 +695,7 @@ export class ZoarMcpGatewayController {
       "BRIDGE_DISABLED",
       "Local MCP bridge was disabled."
     );
-    this.#permissionGateway.revokeAll();
+    const revokedMeta = this.#permissionGateway.revokeAll();
     this.#credentialService.revokeAll();
     this.#connectionRegistry.closeAll(reason);
     if (this.#transport) {
@@ -578,21 +704,127 @@ export class ZoarMcpGatewayController {
     }
     this.#unregisterShutdownObservers();
     if (wasEnabled) {
+      this.#recordAudit({
+        action: "bridge.disabled",
+        outcome: "stopped",
+        reasonCode: reason === "browser_shutdown" ? "BROWSER_SHUTDOWN" : "BRIDGE_DISABLED",
+        counts: {
+          affectedAgents: activeAgents,
+          revokedMetadataGrants: revokedMeta,
+          cancelledConnections: activeConns,
+          cancelledPendingRequests: pendingReqs,
+        },
+      });
       this.#emitChange();
     }
     return { ok: true };
   }
 
+  /**
+   * M5-04 Global Emergency Stop:
+   * Synchronously and atomically invalidates ALL metadata grants and connection
+   * credentials, closes all pending pairing/permission dialogs, aborts and closes
+   * all in-flight/pending IPC requests and sockets, shuts down the local Unix IPC
+   * listener, removes managed runtime files, disables the bridge with zero silent
+   * reconnect, and records a redacted stopped audit event.
+   * Never terminates unrelated processes or browser processes.
+   */
+  emergencyStop(reason = "user_emergency_stop") {
+    const stoppedAt = Date.now();
+    this.#emergencyStopEpoch += 1;
+    this.#lastEmergencyStopAt = stoppedAt;
+    this.#enabled = false;
+
+    const activeAgents = this.#credentialService.listActiveGrants().length;
+    const cancelledConnections = this.#connectionRegistry.activeCount;
+    const cancelledPendingRequests =
+      this.#connectionRegistry.totalPending +
+      this.#pairingService.listPending().length +
+      this.#permissionGateway.grantService.listPending().length;
+
+    // 1. Immediately revoke all metadata grants & credentials (pre-release guards fail synchronously).
+    const revokedMetadataGrants = this.#permissionGateway.revokeAll();
+    const revokedCredentials = this.#credentialService.revokeAll();
+
+    // 2. Close all open pairing/permission chrome dialogs and detach watchers.
+    this.#closeAllDialogs();
+    this.#closeAllPermissionDialogs();
+    this.#detachPairingWindowWatchers();
+    this.#pairingService.cancelAll(
+      "EMERGENCY_STOP",
+      "Stopped by Zoar Emergency Stop."
+    );
+
+    // 3. Abort all in-flight request AbortControllers & close all IPC sockets.
+    this.#connectionRegistry.closeAll("emergency_stop");
+
+    // 4. Stop local Unix socket listener & clean managed runtime socket/descriptor files.
+    if (this.#transport) {
+      this.#transport.stop();
+      this.#transport = null;
+    }
+    this.#unregisterShutdownObservers();
+
+    const affectedAgents = Math.max(activeAgents, revokedCredentials.length);
+    this.#recordAudit({
+      action: "bridge.emergency_stop",
+      outcome: "stopped",
+      reasonCode: "EMERGENCY_STOP",
+      counts: {
+        affectedAgents,
+        revokedMetadataGrants,
+        cancelledConnections,
+        cancelledPendingRequests,
+      },
+    });
+    this.#emitChange();
+
+    return Object.freeze({
+      ok: true,
+      reason,
+      stoppedAt,
+      emergencyStopEpoch: this.#emergencyStopEpoch,
+      affectedAgents,
+      revokedMetadataGrants,
+      cancelledConnections,
+      cancelledPendingRequests,
+    });
+  }
+
   disconnectAgent(agentId) {
+    const existing = this.#credentialService
+      .listActiveGrants()
+      .find(g => g.agentId === agentId);
     this.#permissionGateway.revokeAgent(agentId);
     const revoked = this.#credentialService.revokeAgent(agentId);
     this.#connectionRegistry.closeForAgent(agentId, "user_disconnect");
+    if (revoked || existing) {
+      this.#recordAudit({
+        action: "agent.disconnected",
+        outcome: "revoked",
+        reasonCode: "USER_DISCONNECTED",
+        agentId,
+        claimedLabel: existing?.claimedLabel ?? null,
+      });
+    }
     this.#emitChange();
     return { ok: revoked, agentId };
   }
 
   revokeMetadataAccess(agentId) {
+    const existing = this.#credentialService
+      .listActiveGrants()
+      .find(g => g.agentId === agentId);
     const revoked = this.#permissionGateway.revokeAgent(agentId);
+    if (revoked) {
+      this.#recordAudit({
+        action: "permission.revoked",
+        outcome: "revoked",
+        reasonCode: "USER_REVOKED",
+        agentId,
+        claimedLabel: existing?.claimedLabel ?? null,
+      });
+    }
     this.#emitChange();
     return { ok: revoked, agentId };
   }
@@ -600,7 +832,15 @@ export class ZoarMcpGatewayController {
   onWindowClosed(win) {
     const windowId = getWindowOuterId(win);
     if (windowId) {
-      this.#permissionGateway.revokeWindow(windowId);
+      const count = this.#permissionGateway.revokeWindow(windowId);
+      if (count > 0) {
+        this.#recordAudit({
+          action: "permission.revoked",
+          outcome: "revoked",
+          reasonCode: "WINDOW_CLOSED",
+          counts: { revokedMetadataGrants: count },
+        });
+      }
     }
   }
 
@@ -612,9 +852,20 @@ export class ZoarMcpGatewayController {
       "USER_DENIED",
       "All agent connections were revoked by the user."
     );
-    this.#permissionGateway.revokeAll();
+    const revokedMeta = this.#permissionGateway.revokeAll();
     const revokedIds = this.#credentialService.revokeAll();
+    const closedConns = this.#connectionRegistry.activeCount;
     this.#connectionRegistry.closeAll("user_revoked");
+    this.#recordAudit({
+      action: "agent.revoked_all",
+      outcome: "revoked",
+      reasonCode: "USER_REVOKED_ALL",
+      counts: {
+        affectedAgents: revokedIds.length,
+        revokedMetadataGrants: revokedMeta,
+        cancelledConnections: closedConns,
+      },
+    });
     this.#emitChange();
     return { ok: true, revokedCount: revokedIds.length };
   }
@@ -661,6 +912,7 @@ export class ZoarMcpGatewayController {
         message: "No ready workspace context in this window.",
       };
     }
+    const stopEpochAtOpen = this.#emergencyStopEpoch;
     const dialogId = `ui-perm-${agentId}`;
     const closeHandle = lazy.showPermissionDialog(
       win,
@@ -674,7 +926,32 @@ export class ZoarMcpGatewayController {
       {
         onAllow: selection => {
           this.#activePermissionDialogs.delete(dialogId);
-          this.#permissionGateway.grantFromUserSelection({
+          if (
+            !this.#enabled ||
+            this.#shuttingDown ||
+            this.#emergencyStopEpoch !== stopEpochAtOpen ||
+            !this.#credentialService.isGrantCurrentlyValid(
+              agent.agentId,
+              agent.revocationEpoch
+            )
+          ) {
+            this.#recordAudit({
+              action: "permission.denied",
+              outcome:
+                this.#emergencyStopEpoch !== stopEpochAtOpen
+                  ? "stopped"
+                  : "revoked",
+              reasonCode:
+                this.#emergencyStopEpoch !== stopEpochAtOpen
+                  ? "EMERGENCY_STOP"
+                  : "NOT_PAIRED",
+              agentId: agent.agentId,
+              claimedLabel: agent.claimedLabel,
+            });
+            this.#emitChange();
+            return;
+          }
+          const granted = this.#permissionGateway.grantFromUserSelection({
             agentId: agent.agentId,
             claimedLabel: agent.claimedLabel,
             windowId,
@@ -684,10 +961,44 @@ export class ZoarMcpGatewayController {
             allowedLocalOrigins: eligibility.allowedTestOrigins || [],
             ttlMs: selection.ttlMs,
           });
+          if (granted.ok) {
+            this.#recordAudit({
+              action: "permission.granted",
+              outcome: "allowed",
+              reasonCode: "OK",
+              agentId: agent.agentId,
+              claimedLabel: agent.claimedLabel,
+              counts: {
+                workspaceCount: granted.grant.workspaceIds.size,
+                tabCount: granted.grant.authorizedTabs.size,
+              },
+            });
+          } else {
+            this.#recordAudit({
+              action: "permission.denied",
+              outcome: "denied",
+              reasonCode: granted.code || "PERMISSION_DENIED",
+              agentId: agent.agentId,
+              claimedLabel: agent.claimedLabel,
+            });
+          }
           this.#emitChange();
         },
         onDeny: () => {
           this.#activePermissionDialogs.delete(dialogId);
+          this.#recordAudit({
+            action: "permission.denied",
+            outcome:
+              this.#emergencyStopEpoch !== stopEpochAtOpen
+                ? "stopped"
+                : "denied",
+            reasonCode:
+              this.#emergencyStopEpoch !== stopEpochAtOpen
+                ? "EMERGENCY_STOP"
+                : "USER_DENIED",
+            agentId: agent.agentId,
+            claimedLabel: agent.claimedLabel,
+          });
           this.#emitChange();
         },
       }
@@ -824,6 +1135,8 @@ export class ZoarMcpGatewayController {
       return;
     }
 
+    const stopEpochAtStart = this.#emergencyStopEpoch;
+    let activeGrant = null;
     try {
       if (req.op === "pair.request") {
         await this.#handlePairingRequest(
@@ -846,11 +1159,23 @@ export class ZoarMcpGatewayController {
         requiredCapability: "connection",
       });
       if (!authResult.ok) {
+        const auditAction = opToAuditAction(req.op) || "ipc.rejected";
+        this.#recordAudit({
+          action: auditAction,
+          outcome: errorCodeToAuditOutcome(
+            authResult.code,
+            this.#emergencyStopEpoch !== stopEpochAtStart
+          ),
+          reasonCode: authResult.code || "PERMISSION_DENIED",
+          agentId: req.auth?.agentId ?? null,
+        });
+        this.#emitChange();
         this.#sendError(conn, req.id, authResult.code, authResult.message);
         return;
       }
 
       const grant = authResult.grant;
+      activeGrant = grant;
       this.#connectionRegistry.bindAgent(conn.connectionId, grant.agentId);
 
       if (req.op === "permission.request") {
@@ -870,19 +1195,49 @@ export class ZoarMcpGatewayController {
         reqController.signal
       );
 
-      // Revalidate eligibility, bridge state, abort signal, and grant immediately before releasing response.
+      // Revalidate eligibility, bridge state, stop epoch, abort signal, and grant immediately before releasing response.
       const postElig = this.checkEligibility();
+      const wasStopped = this.#emergencyStopEpoch !== stopEpochAtStart;
+      const auditAction = opToAuditAction(req.op);
       if (!postElig.eligible) {
         this.disable(postElig.reason);
+        if (auditAction) {
+          this.#recordAudit({
+            action: auditAction,
+            outcome: "stopped",
+            reasonCode: postElig.code || "PERMISSION_DENIED",
+            agentId: grant.agentId,
+            claimedLabel: grant.claimedLabel,
+          });
+          this.#emitChange();
+        }
         this.#sendError(conn, req.id, postElig.code, postElig.message);
         return;
       }
-      if (!this.#enabled || this.#shuttingDown || reqController.signal.aborted) {
+      if (
+        wasStopped ||
+        !this.#enabled ||
+        this.#shuttingDown ||
+        reqController.signal.aborted ||
+        conn.closed
+      ) {
+        if (auditAction) {
+          this.#recordAudit({
+            action: auditAction,
+            outcome: wasStopped || !this.#enabled ? "stopped" : "revoked",
+            reasonCode: wasStopped ? "EMERGENCY_STOP" : "PRE_RELEASE_INVALIDATED",
+            agentId: grant.agentId,
+            claimedLabel: grant.claimedLabel,
+          });
+          this.#emitChange();
+        }
         this.#sendError(
           conn,
           req.id,
-          "CANCELLED",
-          "Request authorization ended before response could be delivered."
+          wasStopped ? "EMERGENCY_STOP" : "CANCELLED",
+          wasStopped
+            ? "Stopped by Zoar Emergency Stop before response could be delivered."
+            : "Request authorization ended before response could be delivered."
         );
         return;
       }
@@ -893,6 +1248,16 @@ export class ZoarMcpGatewayController {
           grant.revocationEpoch
         )
       ) {
+        if (auditAction) {
+          this.#recordAudit({
+            action: auditAction,
+            outcome: "revoked",
+            reasonCode: "PRE_RELEASE_INVALIDATED",
+            agentId: grant.agentId,
+            claimedLabel: grant.claimedLabel,
+          });
+          this.#emitChange();
+        }
         this.#sendError(
           conn,
           req.id,
@@ -909,6 +1274,18 @@ export class ZoarMcpGatewayController {
         result: responsePayload,
       });
 
+      if (auditAction) {
+        this.#recordAudit({
+          action: auditAction,
+          outcome: req.op === "connection.disconnect" ? "revoked" : "allowed",
+          reasonCode:
+            req.op === "connection.disconnect" ? "CLIENT_DISCONNECTED" : "OK",
+          agentId: grant.agentId,
+          claimedLabel: grant.claimedLabel,
+        });
+        this.#emitChange();
+      }
+
       if (req.op === "connection.disconnect") {
         this.#connectionRegistry.closeForAgent(
           grant.agentId,
@@ -916,8 +1293,10 @@ export class ZoarMcpGatewayController {
         );
       }
     } catch (err) {
-      const code =
-        err?.code && typeof err.code === "string"
+      const wasStopped = this.#emergencyStopEpoch !== stopEpochAtStart;
+      const code = wasStopped
+        ? "EMERGENCY_STOP"
+        : err?.code && typeof err.code === "string"
           ? err.code
           : reqController.signal.aborted
             ? "CANCELLED"
@@ -926,6 +1305,15 @@ export class ZoarMcpGatewayController {
         err?.code && typeof err.message === "string"
           ? err.message
           : "IPC request could not be completed.";
+      const auditAction = opToAuditAction(req.op) || "ipc.rejected";
+      this.#recordAudit({
+        action: auditAction,
+        outcome: errorCodeToAuditOutcome(code, wasStopped || !this.#enabled),
+        reasonCode: code,
+        agentId: activeGrant?.agentId ?? req.auth?.agentId ?? null,
+        claimedLabel: activeGrant?.claimedLabel ?? null,
+      });
+      this.#emitChange();
       this.#sendError(conn, req.id, code, message);
     } finally {
       this.#connectionRegistry.endRequest(conn.connectionId, reqController);
@@ -966,6 +1354,13 @@ export class ZoarMcpGatewayController {
     });
 
     if (!created.ok) {
+      this.#recordAudit({
+        action: "pairing.denied",
+        outcome: errorCodeToAuditOutcome(created.code),
+        reasonCode: created.code || "PERMISSION_DENIED",
+        claimedLabel: req.clientLabel,
+      });
+      this.#emitChange();
       this.#sendError(conn, req.id, created.code, created.message);
       return;
     }
@@ -1031,10 +1426,26 @@ export class ZoarMcpGatewayController {
         if (outcome.ok && outcome.grant?.agentId) {
           this.#credentialService.revokeAgent(outcome.grant.agentId);
         }
+        const failCode = !postElig.eligible
+          ? postElig.code
+          : outcome.code || "USER_DENIED";
+        const failOutcome = errorCodeToAuditOutcome(failCode, !this.#enabled);
+        this.#recordAudit({
+          action:
+            failOutcome === "expired"
+              ? "pairing.expired"
+              : failOutcome === "stopped"
+                ? "pairing.stopped"
+                : "pairing.denied",
+          outcome: failOutcome,
+          reasonCode: failCode,
+          claimedLabel: req.clientLabel,
+        });
+        this.#emitChange();
         this.#sendError(
           conn,
           req.id,
-          !postElig.eligible ? postElig.code : outcome.code || "USER_DENIED",
+          failCode,
           !postElig.eligible
             ? postElig.message
             : outcome.message || "Agent pairing denied."
@@ -1046,6 +1457,14 @@ export class ZoarMcpGatewayController {
         conn.connectionId,
         outcome.grant.agentId
       );
+      this.#recordAudit({
+        action: "pairing.approved",
+        outcome: "allowed",
+        reasonCode: "OK",
+        agentId: outcome.grant.agentId,
+        claimedLabel: outcome.grant.claimedLabel,
+      });
+      this.#emitChange();
       conn.send({
         v: IPC_PROTOCOL_VERSION,
         id: req.id,
@@ -1124,6 +1543,13 @@ export class ZoarMcpGatewayController {
       connectionId: conn.connectionId,
     });
     if (!created.ok) {
+      this.#recordAudit({
+        action: "pairing.denied",
+        outcome: errorCodeToAuditOutcome(created.code),
+        reasonCode: created.code || "PERMISSION_DENIED",
+        claimedLabel: req.clientLabel,
+      });
+      this.#emitChange();
       this.#sendError(conn, req.id, created.code, created.message);
       return;
     }
@@ -1199,10 +1625,25 @@ export class ZoarMcpGatewayController {
         if (outcome.ok && outcome.grant?.agentId) {
           this.#permissionGateway.revokeAgent(outcome.grant.agentId);
         }
+        const failCode = !postElig.eligible
+          ? postElig.code
+          : outcome.code || "USER_DENIED";
+        const failOutcome = errorCodeToAuditOutcome(failCode, !this.#enabled);
+        this.#recordAudit({
+          action:
+            failOutcome === "expired"
+              ? "permission.expired"
+              : "permission.denied",
+          outcome: failOutcome,
+          reasonCode: failCode,
+          agentId: authGrant.agentId,
+          claimedLabel: authGrant.claimedLabel,
+        });
+        this.#emitChange();
         this.#sendError(
           conn,
           req.id,
-          !postElig.eligible ? postElig.code : outcome.code || "USER_DENIED",
+          failCode,
           !postElig.eligible
             ? postElig.message
             : outcome.message || "Metadata permission denied."
@@ -1211,6 +1652,18 @@ export class ZoarMcpGatewayController {
       }
 
       const granted = outcome.grant;
+      this.#recordAudit({
+        action: "permission.granted",
+        outcome: "allowed",
+        reasonCode: "OK",
+        agentId: granted.agentId,
+        claimedLabel: authGrant.claimedLabel,
+        counts: {
+          workspaceCount: granted.workspaceIds.size,
+          tabCount: granted.authorizedTabs.size,
+        },
+      });
+      this.#emitChange();
       conn.send({
         v: IPC_PROTOCOL_VERSION,
         id: req.id,

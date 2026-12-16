@@ -13,6 +13,7 @@ MOZ_SRC_FILES += [
     "mcp/CredentialService.sys.mjs",
     "mcp/IpcFraming.sys.mjs",
     "mcp/LocalTransport.sys.mjs",
+    "mcp/McpAuditLog.sys.mjs",
     "mcp/MetadataGrantService.sys.mjs",
     "mcp/MetadataProjection.sys.mjs",
     "mcp/PairingService.sys.mjs",

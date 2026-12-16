@@ -15,12 +15,31 @@ const {
 add_task(function test_categories_and_routing() {
   Assert.deepEqual(
     FOCUS_SETTINGS_CATEGORIES.map(c => c.id),
-    ["general", "appearance", "navigation", "shortcuts", "tabs-session", "recovery"],
-    "Exactly 6 implemented categories — no fake AI & Agents placeholder"
+    [
+      "general",
+      "appearance",
+      "navigation",
+      "shortcuts",
+      "tabs-session",
+      "ai-agents",
+      "recovery",
+    ],
+    "Exactly 7 implemented categories including M5-04 AI & Agents"
+  );
+  Assert.deepEqual(
+    parseFocusSettingsHash("#ai-agents:zoar-agents-emergency-stop"),
+    {
+      view: "category",
+      category: "ai-agents",
+      targetControlId: "zoar-agents-emergency-stop",
+    },
+    "Deep link to AI & Agents Emergency Stop resolves cleanly"
   );
   Assert.ok(
-    !FOCUS_SETTINGS_CATEGORIES.some(c => c.id.includes("ai") || c.id.includes("agent")),
-    "No placeholder AI & Agents category"
+    searchFocusSettings("emergency stop").some(
+      item => item.id === "ai-emergency-stop"
+    ),
+    "Local search finds Emergency Stop in AI & Agents"
   );
 
   // Overview routing

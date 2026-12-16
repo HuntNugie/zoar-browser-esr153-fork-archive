@@ -106,8 +106,8 @@ add_task(async function test_sec_b1_b2_b5_hardened_pairing_and_zero_wakeups() {
   });
   const requestsBefore = docRequests;
 
-  // 2. Open about:zoar-settings#general on unprovisioned profile -> toggle MUST be disabled
-  openZoarFocusSettings(win, "#general");
+  // 2. Open about:zoar-settings#ai-agents on unprovisioned profile -> toggle MUST be disabled
+  openZoarFocusSettings(win, "#ai-agents");
   const browser = await TestUtils.waitForCondition(() => {
     const b = win.gBrowser.selectedBrowser;
     return b?.currentURI?.spec?.startsWith(ZOAR_SETTINGS_URL) ? b : null;
@@ -222,7 +222,7 @@ add_task(async function test_sec_b1_b2_b5_hardened_pairing_and_zero_wakeups() {
     () => ZoarMcpGateway.getUiState().pairingWindow.open === false,
     "SEC-B5: Pairing window closed automatically when Private Browsing took foreground"
   );
-  openZoarFocusSettings(pbmWin, "#general");
+  openZoarFocusSettings(pbmWin, "#ai-agents");
   const pbmBrowser = await TestUtils.waitForCondition(() => {
     const b = pbmWin.gBrowser.selectedBrowser;
     return b?.currentURI?.spec?.startsWith(ZOAR_SETTINGS_URL) ? b : null;

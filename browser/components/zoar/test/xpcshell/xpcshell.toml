@@ -9,6 +9,8 @@ firefox-appdir = "browser"
 
 ["test_zoar_focus_settings_search.js"]
 
+["test_zoar_mcp_audit_stop.js"]
+
 ["test_zoar_mcp_ipc.js"]
 
 ["test_zoar_mcp_permission_gateway.js"]

@@ -371,7 +371,7 @@ add_task(async function test_m503_permission_dialog_scoped_metadata_and_zero_wak
   Assert.equal(tabGetBeta.code, "NOT_FOUND");
 
   // 5. Open Settings -> verify Revoke access button revokes metadata while keeping connection
-  openZoarFocusSettings(win, "#general");
+  openZoarFocusSettings(win, "#ai-agents");
   const browser = await TestUtils.waitForCondition(() => {
     const b = win.gBrowser.selectedBrowser;
     return b?.currentURI?.spec?.startsWith(ZOAR_SETTINGS_URL) ? b : null;

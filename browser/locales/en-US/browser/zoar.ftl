@@ -457,3 +457,60 @@ zoar-mcp-bridge-agent-metadata-active = Read-only metadata ({ $workspaces ->
    *[other] { $tabs } tabs
 })
 
+# M5-04 Dedicated AI & Agents Focus Settings, Activity Audit & Emergency Stop
+zoar-focus-cat-ai-agents = AI & Agents
+zoar-focus-cat-ai-agents-desc = Local MCP bridge, permissions, activity, and emergency stop
+
+zoar-agents-emergency-stop-label = Emergency Stop
+zoar-agents-emergency-stop-desc = Immediately invalidates all credentials and metadata grants, cancels pending prompts and in-flight requests, closes the local IPC listener, and disables automatic reconnect.
+zoar-agents-emergency-stop-btn = Emergency Stop
+zoar-agents-emergency-stop-done = Emergency Stop executed. All agent grants and credentials were invalidated, active IPC connections were closed, and the bridge is disabled. Data already delivered before revocation cannot be remotely retracted.
+zoar-agents-revoke-honesty-note = Revoking or stopping immediately blocks future and in-flight requests. Data already delivered to an external client before revocation cannot be remotely retracted.
+
+zoar-agents-section-bridge = Local MCP Bridge
+zoar-agents-section-connected = Connected Agents & Permissions
+zoar-agents-empty = No agents are currently connected in this session.
+zoar-agents-claimed-badge = Client-claimed
+zoar-agents-expires-in = Session expires in { $time }
+zoar-agents-meta-expires-in = Metadata access expires in { $time }
+zoar-agents-cap-workspaces = Workspaces
+zoar-agents-cap-folders = Folders
+zoar-agents-cap-tabs = Tabs
+zoar-agents-pair-countdown = Pairing window open ({ $seconds }s remaining) — waiting for one local client.
+zoar-agents-status-stopped = Stopped by Emergency Stop — bridge disabled, no automatic reconnect.
+
+zoar-agents-activity-heading = Local Activity Log
+zoar-agents-activity-privacy = Session-only in memory (max { $max } entries). Redacted by design: never stores credentials, raw tool payloads, URLs, tab titles, workspace names, or page content.
+zoar-agents-activity-count = { $count } / { $max } entries
+zoar-agents-activity-clear = Clear log
+zoar-agents-activity-empty = No agent activity recorded in this session yet.
+
+zoar-agents-outcome-allowed = Allowed
+zoar-agents-outcome-denied = Denied
+zoar-agents-outcome-expired = Expired
+zoar-agents-outcome-revoked = Revoked
+zoar-agents-outcome-stopped = Stopped
+
+zoar-agents-action-bridge-enabled = Bridge enabled
+zoar-agents-action-bridge-disabled = Bridge disabled
+zoar-agents-action-bridge-emergency-stop = Emergency Stop
+zoar-agents-action-pairing-window-opened = Pairing window opened
+zoar-agents-action-pairing-window-closed = Pairing window closed
+zoar-agents-action-pairing-approved = Agent paired
+zoar-agents-action-pairing-denied = Pairing denied
+zoar-agents-action-pairing-expired = Pairing expired
+zoar-agents-action-pairing-stopped = Pairing stopped
+zoar-agents-action-permission-granted = Metadata access granted
+zoar-agents-action-permission-denied = Metadata access denied
+zoar-agents-action-permission-expired = Metadata access expired
+zoar-agents-action-permission-revoked = Metadata access revoked
+zoar-agents-action-agent-disconnected = Agent disconnected
+zoar-agents-action-agent-revoked-all = All agents revoked
+zoar-agents-action-tool-zoar-status = Tool: zoar_status
+zoar-agents-action-tool-workspace-list = Tool: workspace_list
+zoar-agents-action-tool-folder-list = Tool: folder_list
+zoar-agents-action-tool-tab-list = Tool: tab_list
+zoar-agents-action-tool-tab-get = Tool: tab_get
+zoar-agents-action-ipc-rejected = Request rejected
+
+

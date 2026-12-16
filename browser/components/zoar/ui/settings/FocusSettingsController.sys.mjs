@@ -100,6 +100,72 @@ const SHORTCUT_ERROR_L10N = Object.freeze({
   locked: "zoar-settings-err-locked",
 });
 
+const AUDIT_ACTION_L10N = Object.freeze({
+  "bridge.enabled": "zoar-agents-action-bridge-enabled",
+  "bridge.disabled": "zoar-agents-action-bridge-disabled",
+  "bridge.emergency_stop": "zoar-agents-action-bridge-emergency-stop",
+  "pairing.window_opened": "zoar-agents-action-pairing-window-opened",
+  "pairing.window_closed": "zoar-agents-action-pairing-window-closed",
+  "pairing.approved": "zoar-agents-action-pairing-approved",
+  "pairing.denied": "zoar-agents-action-pairing-denied",
+  "pairing.expired": "zoar-agents-action-pairing-expired",
+  "pairing.stopped": "zoar-agents-action-pairing-stopped",
+  "permission.granted": "zoar-agents-action-permission-granted",
+  "permission.denied": "zoar-agents-action-permission-denied",
+  "permission.expired": "zoar-agents-action-permission-expired",
+  "permission.revoked": "zoar-agents-action-permission-revoked",
+  "agent.disconnected": "zoar-agents-action-agent-disconnected",
+  "agent.revoked_all": "zoar-agents-action-agent-revoked-all",
+  "tool.zoar_status": "zoar-agents-action-tool-zoar-status",
+  "tool.workspace_list": "zoar-agents-action-tool-workspace-list",
+  "tool.folder_list": "zoar-agents-action-tool-folder-list",
+  "tool.tab_list": "zoar-agents-action-tool-tab-list",
+  "tool.tab_get": "zoar-agents-action-tool-tab-get",
+  "ipc.rejected": "zoar-agents-action-ipc-rejected",
+});
+
+const AUDIT_OUTCOME_L10N = Object.freeze({
+  allowed: "zoar-agents-outcome-allowed",
+  denied: "zoar-agents-outcome-denied",
+  expired: "zoar-agents-outcome-expired",
+  revoked: "zoar-agents-outcome-revoked",
+  stopped: "zoar-agents-outcome-stopped",
+});
+
+const CAPABILITY_CHIP_L10N = Object.freeze({
+  "workspaces.read": "zoar-agents-cap-workspaces",
+  "folders.read": "zoar-agents-cap-folders",
+  "tabs.read": "zoar-agents-cap-tabs",
+  "metadata.workspaces.read": "zoar-agents-cap-workspaces",
+  "metadata.folders.read": "zoar-agents-cap-folders",
+  "metadata.tabs.read": "zoar-agents-cap-tabs",
+});
+
+function formatRemainingDuration(ms) {
+  const totalSec = Math.max(0, Math.ceil((ms || 0) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins > 0) {
+    return `${mins}m ${String(secs).padStart(2, "0")}s`;
+  }
+  return `${secs}s`;
+}
+
+function formatAuditTime(ts) {
+  try {
+    const d = new Date(ts);
+    return (
+      String(d.getHours()).padStart(2, "0") +
+      ":" +
+      String(d.getMinutes()).padStart(2, "0") +
+      ":" +
+      String(d.getSeconds()).padStart(2, "0")
+    );
+  } catch {
+    return "--:--:--";
+  }
+}
+
 function el(doc, tag, className, l10nId, l10nArgs) {
   const node = doc.createElementNS(HTML_NS, tag);
   if (className) {
@@ -701,6 +767,9 @@ export class FocusSettingsController {
       case "tabs-session":
         this.#buildTabsSessionDetail(view);
         break;
+      case "ai-agents":
+        this.#buildAiAgentsDetail(view);
+        break;
       case "recovery":
         this.#buildRecoveryDetail(view);
         break;
@@ -873,14 +942,93 @@ export class FocusSettingsController {
       view.append(pbmNotice);
     }
 
-    // Minimal trusted control for M5-02 Local MCP IPC (session-only, default off,
-    // fail-closed isolated test profile + explicit user-initiated pairing window).
+    this.#refs.enabledInput = master.input;
+    this.#refs.enabledNote = master.note;
+    this.#refs.restartNotice = restartNotice;
+    this.#refs.generalNotice = generalNotice;
+    this.#refs.isPrivateWindow = isPrivate;
+  }
+
+  // --- 5b. AI & AGENTS (M5-04) ---
+  #buildAiAgentsDetail(view) {
+    const doc = this.#document;
     const { signal } = this.#viewLifetime;
-    const mcpHeading = el(
+    const topWin = this.#topChromeWindow();
+    const isPrivate = Boolean(
+      topWin && PrivateBrowsingUtils.isWindowPrivate(topWin)
+    );
+
+    if (isPrivate) {
+      const pbmNotice = el(
+        doc,
+        "p",
+        "zf-notice",
+        "zoar-mcp-bridge-private-blocked"
+      );
+      pbmNotice.id = "zoar-agents-private-notice";
+      view.append(pbmNotice);
+    }
+
+    // 1. Emergency Stop control (synchronous kill-switch, zero silent reconnect)
+    const stopCard = el(doc, "div", "zf-agents-stop-card");
+    stopCard.id = "zoar-agents-stop-card";
+    const stopCopy = el(doc, "div", "zf-row-copy");
+    const stopLabel = el(
+      doc,
+      "span",
+      "zf-row-label",
+      "zoar-agents-emergency-stop-label"
+    );
+    const stopDesc = el(
+      doc,
+      "span",
+      "zf-row-desc",
+      "zoar-agents-emergency-stop-desc"
+    );
+    stopCopy.append(stopLabel, stopDesc);
+
+    const stopBtn = el(
+      doc,
+      "button",
+      "zf-btn zf-btn-danger",
+      "zoar-agents-emergency-stop-btn"
+    );
+    stopBtn.type = "button";
+    stopBtn.id = "zoar-agents-emergency-stop";
+    stopBtn.addEventListener(
+      "click",
+      () => {
+        ZoarMcpGateway.emergencyStop("user_emergency_stop");
+        this.#showNotice(
+          this.#refs.agentsNotice,
+          "zoar-agents-emergency-stop-done",
+          "ok"
+        );
+        this.#syncCurrentView();
+      },
+      { signal }
+    );
+    stopCard.append(stopCopy, stopBtn);
+
+    const agentsNotice = el(doc, "p", "zf-notice");
+    agentsNotice.id = "zoar-agents-notice";
+    agentsNotice.setAttribute("role", "status");
+    agentsNotice.setAttribute("aria-live", "polite");
+    agentsNotice.hidden = true;
+
+    const honestyNote = el(
+      doc,
+      "p",
+      "zf-agents-honesty",
+      "zoar-agents-revoke-honesty-note"
+    );
+
+    // 2. Local MCP Bridge & Pairing controls
+    const bridgeHeading = el(
       doc,
       "h2",
       "zf-subheading",
-      "zoar-mcp-bridge-heading"
+      "zoar-agents-section-bridge"
     );
     const mcpRows = el(doc, "div", "zf-rows");
     const mcpEnable = this.#makeSwitchRow({
@@ -897,10 +1045,12 @@ export class FocusSettingsController {
           const res = await ZoarMcpGateway.enable({ window: win });
           if (!res.ok) {
             this.#showNotice(
-              this.#refs.generalNotice,
+              this.#refs.agentsNotice,
               "zoar-mcp-bridge-ineligible-profile",
               "error"
             );
+          } else {
+            this.#hideNotice(this.#refs.agentsNotice);
           }
         } else {
           ZoarMcpGateway.disable("user_disabled");
@@ -914,8 +1064,18 @@ export class FocusSettingsController {
     mcpPairRow.id = "zoar-focus-mcp-pair-row";
     mcpPairRow.hidden = true;
     const pairCopy = el(doc, "div", "zf-row-copy");
-    const pairLabel = el(doc, "span", "zf-row-label", "zoar-mcp-bridge-pair-label");
-    const pairDesc = el(doc, "span", "zf-row-desc", "zoar-mcp-bridge-pair-desc");
+    const pairLabel = el(
+      doc,
+      "span",
+      "zf-row-label",
+      "zoar-mcp-bridge-pair-label"
+    );
+    const pairDesc = el(
+      doc,
+      "span",
+      "zf-row-desc",
+      "zoar-mcp-bridge-pair-desc"
+    );
     pairCopy.append(pairLabel, pairDesc);
     const pairActions = el(doc, "div", "zf-mcp-pair-actions");
     const pairBtn = el(doc, "button", "zf-btn", "zoar-mcp-bridge-pair-btn");
@@ -955,6 +1115,16 @@ export class FocusSettingsController {
     mcpPairRow.append(pairCopy, pairActions);
     mcpRows.append(mcpPairRow);
 
+    // 3. Connected Agents & Active Permissions
+    const connectedHeading = el(
+      doc,
+      "h2",
+      "zf-subheading",
+      "zoar-agents-section-connected"
+    );
+    const agentsEmpty = el(doc, "p", "zf-agents-empty", "zoar-agents-empty");
+    agentsEmpty.id = "zoar-agents-empty";
+
     const mcpAgentsBox = el(doc, "div", "zf-mcp-agents");
     mcpAgentsBox.id = "zoar-focus-mcp-agents";
     mcpAgentsBox.hidden = true;
@@ -979,23 +1149,117 @@ export class FocusSettingsController {
     );
     mcpRevokeRow.append(revokeAllBtn);
 
-    view.append(mcpHeading, mcpRows, mcpAgentsBox, mcpRevokeRow);
+    // 4. Bounded Redacted Local Activity Log
+    const activitySection = el(doc, "section", "zf-agents-activity");
+    activitySection.id = "zoar-agents-activity";
+    const activityHeader = el(doc, "div", "zf-activity-header");
+    const activityHeading = el(
+      doc,
+      "h2",
+      "zf-subheading",
+      "zoar-agents-activity-heading"
+    );
+    const activityMeta = el(doc, "div", "zf-activity-meta");
+    const activityCount = el(doc, "span", "zf-activity-count");
+    activityCount.id = "zoar-agents-activity-count";
+    const clearActivityBtn = el(
+      doc,
+      "button",
+      "zf-btn",
+      "zoar-agents-activity-clear"
+    );
+    clearActivityBtn.type = "button";
+    clearActivityBtn.id = "zoar-agents-clear-activity";
+    clearActivityBtn.addEventListener(
+      "click",
+      () => {
+        ZoarMcpGateway.clearActivityLog();
+        this.#syncCurrentView();
+      },
+      { signal }
+    );
+    activityMeta.append(activityCount, clearActivityBtn);
+    activityHeader.append(activityHeading, activityMeta);
+
+    const activityPrivacy = el(
+      doc,
+      "p",
+      "zf-agents-honesty",
+      "zoar-agents-activity-privacy",
+      { max: ZoarMcpGateway.auditLog.maxEntries }
+    );
+    const activityEmpty = el(
+      doc,
+      "p",
+      "zf-agents-empty",
+      "zoar-agents-activity-empty"
+    );
+    activityEmpty.id = "zoar-agents-activity-empty";
+    const activityList = el(doc, "div", "zf-activity-list");
+    activityList.id = "zoar-agents-activity-list";
+    activityList.setAttribute("role", "list");
+    activityList.hidden = true;
+
+    activitySection.append(
+      activityHeader,
+      activityPrivacy,
+      activityEmpty,
+      activityList
+    );
+
+    view.append(
+      stopCard,
+      agentsNotice,
+      honestyNote,
+      bridgeHeading,
+      mcpRows,
+      connectedHeading,
+      agentsEmpty,
+      mcpAgentsBox,
+      mcpRevokeRow,
+      activitySection
+    );
 
     const unsubMcp = ZoarMcpGateway.subscribe(() => this.#syncCurrentView());
     signal.addEventListener("abort", unsubMcp, { once: true });
 
-    this.#refs.enabledInput = master.input;
-    this.#refs.enabledNote = master.note;
-    this.#refs.restartNotice = restartNotice;
-    this.#refs.generalNotice = generalNotice;
+    // Live 1s expiry countdown ONLY while AI & Agents view is open and has active timers.
+    const tickId = this.#window.setInterval(() => {
+      if (this.#route.category !== "ai-agents") {
+        return;
+      }
+      const st = ZoarMcpGateway.getUiState(this.#topChromeWindow());
+      if (
+        st.pairingWindow?.open ||
+        st.connectedAgents.length > 0 ||
+        st.pendingPairings.length > 0 ||
+        st.pendingPermissions.length > 0
+      ) {
+        this.#syncAiAgentsView();
+      }
+    }, 1000);
+    signal.addEventListener(
+      "abort",
+      () => this.#window.clearInterval(tickId),
+      { once: true }
+    );
+
     this.#refs.isPrivateWindow = isPrivate;
+    this.#refs.stopCard = stopCard;
+    this.#refs.stopBtn = stopBtn;
+    this.#refs.agentsNotice = agentsNotice;
     this.#refs.mcpEnableInput = mcpEnable.input;
     this.#refs.mcpEnableNote = mcpEnable.note;
     this.#refs.mcpPairRow = mcpPairRow;
     this.#refs.mcpPairBtn = pairBtn;
     this.#refs.mcpCancelPairBtn = cancelPairBtn;
+    this.#refs.agentsEmpty = agentsEmpty;
     this.#refs.mcpAgentsBox = mcpAgentsBox;
     this.#refs.mcpRevokeRow = mcpRevokeRow;
+    this.#refs.activityCount = activityCount;
+    this.#refs.clearActivityBtn = clearActivityBtn;
+    this.#refs.activityEmpty = activityEmpty;
+    this.#refs.activityList = activityList;
   }
 
   // --- 2. APPEARANCE ---
@@ -1728,149 +1992,10 @@ export class FocusSettingsController {
           : "zoar-settings-runtime-inactive"
       );
       this.#refs.restartNotice.hidden = !master.restartRequired;
+    }
 
-      if (this.#refs.mcpEnableInput) {
-        const topWin = this.#topChromeWindow();
-        const mcpState = ZoarMcpGateway.getUiState(topWin);
-        const isPrivate = Boolean(this.#refs.isPrivateWindow);
-        const eligible = !isPrivate && Boolean(mcpState.eligibility?.eligible);
-        this.#refs.mcpEnableInput.checked = eligible && mcpState.enabled;
-        this.#refs.mcpEnableInput.disabled = !eligible;
-        this.#refs.mcpEnableNote.hidden = false;
-
-        if (isPrivate) {
-          doc.l10n.setAttributes(
-            this.#refs.mcpEnableNote,
-            "zoar-mcp-bridge-private-blocked"
-          );
-        } else if (!eligible) {
-          const l10nId =
-            mcpState.eligibility?.reason === "zoar_master_disabled"
-              ? "zoar-mcp-bridge-master-disabled"
-              : "zoar-mcp-bridge-ineligible-profile";
-          doc.l10n.setAttributes(this.#refs.mcpEnableNote, l10nId);
-        } else if (!mcpState.enabled) {
-          doc.l10n.setAttributes(
-            this.#refs.mcpEnableNote,
-            "zoar-mcp-bridge-status-disabled"
-          );
-        } else if (mcpState.pendingPairings.length > 0) {
-          doc.l10n.setAttributes(
-            this.#refs.mcpEnableNote,
-            "zoar-mcp-bridge-status-pending"
-          );
-        } else if (mcpState.pairingWindow?.open) {
-          doc.l10n.setAttributes(
-            this.#refs.mcpEnableNote,
-            "zoar-mcp-bridge-status-pairing-open"
-          );
-        } else if (mcpState.connectedAgents.length > 0) {
-          const hasMetaGrant = mcpState.connectedAgents.some(
-            a => Boolean(a.metadataGrant)
-          );
-          doc.l10n.setAttributes(
-            this.#refs.mcpEnableNote,
-            hasMetaGrant
-              ? "zoar-mcp-bridge-status-connected-metadata"
-              : "zoar-mcp-bridge-status-connected",
-            { count: mcpState.connectedAgents.length }
-          );
-        } else {
-          doc.l10n.setAttributes(
-            this.#refs.mcpEnableNote,
-            "zoar-mcp-bridge-status-listening"
-          );
-        }
-
-        if (this.#refs.mcpPairRow) {
-          const showPairRow = eligible && mcpState.enabled;
-          const windowOpen = Boolean(mcpState.pairingWindow?.open);
-          this.#refs.mcpPairRow.hidden = !showPairRow;
-          this.#refs.mcpPairBtn.hidden = windowOpen;
-          this.#refs.mcpPairBtn.disabled = !showPairRow || windowOpen;
-          this.#refs.mcpCancelPairBtn.hidden = !windowOpen;
-        }
-
-        const agentsBox = this.#refs.mcpAgentsBox;
-        agentsBox.textContent = "";
-        if (eligible && mcpState.connectedAgents.length > 0) {
-          agentsBox.hidden = false;
-          this.#refs.mcpRevokeRow.hidden = false;
-          for (const agent of mcpState.connectedAgents) {
-            const row = el(doc, "div", "zf-mcp-agent-row");
-            row.dataset.agentId = agent.agentId;
-            const info = el(doc, "div", "zf-row-copy");
-            const nameEl = el(doc, "span", "zf-row-label");
-            nameEl.textContent = agent.claimedLabel;
-            const scopeEl = el(doc, "span", "zf-row-desc");
-            if (agent.metadataGrant) {
-              doc.l10n.setAttributes(
-                scopeEl,
-                "zoar-mcp-bridge-agent-metadata-active",
-                {
-                  workspaces: agent.metadataGrant.workspaceCount,
-                  tabs: agent.metadataGrant.tabCount,
-                }
-              );
-            } else {
-              doc.l10n.setAttributes(scopeEl, "zoar-mcp-bridge-agent-scope");
-            }
-            info.append(nameEl, scopeEl);
-
-            const actionGroup = el(doc, "div", "zf-mcp-pair-actions");
-            if (agent.metadataGrant) {
-              const revokeMetaBtn = el(
-                doc,
-                "button",
-                "zf-btn",
-                "zoar-mcp-bridge-revoke-metadata"
-              );
-              revokeMetaBtn.type = "button";
-              revokeMetaBtn.dataset.revokeMetadataAgent = agent.agentId;
-              revokeMetaBtn.addEventListener("click", () => {
-                ZoarMcpGateway.revokeMetadataAccess(agent.agentId);
-                this.#syncCurrentView();
-              });
-              actionGroup.append(revokeMetaBtn);
-            } else {
-              const allowCtxBtn = el(
-                doc,
-                "button",
-                "zf-btn",
-                "zoar-mcp-bridge-allow-context"
-              );
-              allowCtxBtn.type = "button";
-              allowCtxBtn.dataset.allowContextAgent = agent.agentId;
-              allowCtxBtn.addEventListener("click", () => {
-                ZoarMcpGateway.openMetadataPermissionDialogForAgent(
-                  this.#topChromeWindow(),
-                  agent.agentId
-                );
-              });
-              actionGroup.append(allowCtxBtn);
-            }
-
-            const discBtn = el(
-              doc,
-              "button",
-              "zf-btn",
-              "zoar-mcp-bridge-disconnect"
-            );
-            discBtn.type = "button";
-            discBtn.dataset.disconnectAgent = agent.agentId;
-            discBtn.addEventListener("click", () => {
-              ZoarMcpGateway.disconnectAgent(agent.agentId);
-              this.#syncCurrentView();
-            });
-            actionGroup.append(discBtn);
-            row.append(info, actionGroup);
-            agentsBox.append(row);
-          }
-        } else {
-          agentsBox.hidden = true;
-          this.#refs.mcpRevokeRow.hidden = true;
-        }
-      }
+    if (this.#route.category === "ai-agents" && this.#refs.mcpEnableInput) {
+      this.#syncAiAgentsView();
     }
 
     if (this.#route.category === "appearance" && this.#refs.themeCards) {
@@ -1963,6 +2088,290 @@ export class FocusSettingsController {
         session.restorePinnedTabsOnDemand;
       this.#refs.sessionInputs.restorePinnedTabsOnDemand.disabled =
         session.locked.restorePinnedTabsOnDemand;
+    }
+  }
+
+  #syncAiAgentsView() {
+    const doc = this.#document;
+    const topWin = this.#topChromeWindow();
+    const mcpState = ZoarMcpGateway.getUiState(topWin);
+    const isPrivate = Boolean(this.#refs.isPrivateWindow);
+    const eligible = !isPrivate && Boolean(mcpState.eligibility?.eligible);
+
+    // 1. Emergency Stop availability (enabled whenever bridge, agents, or pending prompts are active)
+    const hasActiveBridgeOrAgents =
+      mcpState.enabled ||
+      mcpState.connectedAgents.length > 0 ||
+      mcpState.pendingPairings.length > 0 ||
+      mcpState.pendingPermissions.length > 0 ||
+      mcpState.activeConnectionCount > 0;
+    if (this.#refs.stopBtn) {
+      this.#refs.stopBtn.disabled = !hasActiveBridgeOrAgents;
+    }
+    if (this.#refs.stopCard) {
+      this.#refs.stopCard.dataset.idle = hasActiveBridgeOrAgents
+        ? "false"
+        : "true";
+    }
+
+    // 2. Local MCP Bridge switch & truthful status
+    this.#refs.mcpEnableInput.checked = eligible && mcpState.enabled;
+    this.#refs.mcpEnableInput.disabled = !eligible;
+    this.#refs.mcpEnableNote.hidden = false;
+
+    if (isPrivate) {
+      doc.l10n.setAttributes(
+        this.#refs.mcpEnableNote,
+        "zoar-mcp-bridge-private-blocked"
+      );
+    } else if (!eligible) {
+      const l10nId =
+        mcpState.eligibility?.reason === "zoar_master_disabled"
+          ? "zoar-mcp-bridge-master-disabled"
+          : "zoar-mcp-bridge-ineligible-profile";
+      doc.l10n.setAttributes(this.#refs.mcpEnableNote, l10nId);
+    } else if (!mcpState.enabled) {
+      doc.l10n.setAttributes(
+        this.#refs.mcpEnableNote,
+        mcpState.lastEmergencyStopAt
+          ? "zoar-agents-status-stopped"
+          : "zoar-mcp-bridge-status-disabled"
+      );
+    } else if (mcpState.pendingPairings.length > 0) {
+      doc.l10n.setAttributes(
+        this.#refs.mcpEnableNote,
+        "zoar-mcp-bridge-status-pending"
+      );
+    } else if (mcpState.pairingWindow?.open) {
+      const seconds = Math.max(
+        0,
+        Math.ceil((mcpState.pairingWindow.remainingMs || 0) / 1000)
+      );
+      doc.l10n.setAttributes(
+        this.#refs.mcpEnableNote,
+        "zoar-agents-pair-countdown",
+        { seconds }
+      );
+    } else if (mcpState.connectedAgents.length > 0) {
+      const hasMetaGrant = mcpState.connectedAgents.some(a =>
+        Boolean(a.metadataGrant)
+      );
+      doc.l10n.setAttributes(
+        this.#refs.mcpEnableNote,
+        hasMetaGrant
+          ? "zoar-mcp-bridge-status-connected-metadata"
+          : "zoar-mcp-bridge-status-connected",
+        { count: mcpState.connectedAgents.length }
+      );
+    } else {
+      doc.l10n.setAttributes(
+        this.#refs.mcpEnableNote,
+        "zoar-mcp-bridge-status-listening"
+      );
+    }
+
+    if (this.#refs.mcpPairRow) {
+      const showPairRow = eligible && mcpState.enabled;
+      const windowOpen = Boolean(mcpState.pairingWindow?.open);
+      this.#refs.mcpPairRow.hidden = !showPairRow;
+      this.#refs.mcpPairBtn.hidden = windowOpen;
+      this.#refs.mcpPairBtn.disabled = !showPairRow || windowOpen;
+      this.#refs.mcpCancelPairBtn.hidden = !windowOpen;
+    }
+
+    // 3. Connected Agents & Permissions (per-agent claimed label, capabilities, scope, expiry, revoke/disconnect)
+    const agentsBox = this.#refs.mcpAgentsBox;
+    agentsBox.textContent = "";
+    if (eligible && mcpState.connectedAgents.length > 0) {
+      if (this.#refs.agentsEmpty) {
+        this.#refs.agentsEmpty.hidden = true;
+      }
+      agentsBox.hidden = false;
+      this.#refs.mcpRevokeRow.hidden = false;
+      for (const agent of mcpState.connectedAgents) {
+        const row = el(doc, "div", "zf-mcp-agent-row");
+        row.dataset.agentId = agent.agentId;
+        row.dataset.agentStatus = agent.status;
+
+        const info = el(doc, "div", "zf-row-copy");
+        const header = el(doc, "div", "zf-agent-header");
+        const nameEl = el(doc, "span", "zf-row-label");
+        nameEl.textContent = agent.claimedLabel;
+        const claimedBadge = el(
+          doc,
+          "span",
+          "zf-agent-badge",
+          "zoar-agents-claimed-badge"
+        );
+        const idEl = el(doc, "span", "zf-agent-id");
+        idEl.textContent = agent.agentId;
+        header.append(nameEl, claimedBadge, idEl);
+
+        const scopeEl = el(doc, "span", "zf-row-desc");
+        if (agent.metadataGrant) {
+          doc.l10n.setAttributes(
+            scopeEl,
+            "zoar-mcp-bridge-agent-metadata-active",
+            {
+              workspaces: agent.metadataGrant.workspaceCount,
+              tabs: agent.metadataGrant.tabCount,
+            }
+          );
+        } else {
+          doc.l10n.setAttributes(scopeEl, "zoar-mcp-bridge-agent-scope");
+        }
+        info.append(header, scopeEl);
+
+        if (agent.metadataGrant?.capabilities?.length) {
+          const capsRow = el(doc, "div", "zf-agent-caps");
+          for (const cap of agent.metadataGrant.capabilities) {
+            const capL10n = CAPABILITY_CHIP_L10N[cap];
+            const pill = el(doc, "span", "zf-cap-pill", capL10n);
+            if (!capL10n) {
+              pill.textContent = cap;
+            }
+            pill.dataset.capability = cap;
+            capsRow.append(pill);
+          }
+          info.append(capsRow);
+        }
+
+        const expiryEl = el(doc, "span", "zf-agent-expiry");
+        if (agent.metadataGrant) {
+          doc.l10n.setAttributes(expiryEl, "zoar-agents-meta-expires-in", {
+            time: formatRemainingDuration(agent.metadataGrant.remainingMs),
+          });
+        } else {
+          doc.l10n.setAttributes(expiryEl, "zoar-agents-expires-in", {
+            time: formatRemainingDuration(agent.remainingMs),
+          });
+        }
+        info.append(expiryEl);
+
+        const actionGroup = el(doc, "div", "zf-mcp-pair-actions");
+        if (agent.metadataGrant) {
+          const revokeMetaBtn = el(
+            doc,
+            "button",
+            "zf-btn",
+            "zoar-mcp-bridge-revoke-metadata"
+          );
+          revokeMetaBtn.type = "button";
+          revokeMetaBtn.dataset.revokeMetadataAgent = agent.agentId;
+          revokeMetaBtn.addEventListener("click", () => {
+            ZoarMcpGateway.revokeMetadataAccess(agent.agentId);
+            this.#syncCurrentView();
+          });
+          actionGroup.append(revokeMetaBtn);
+        } else {
+          const allowCtxBtn = el(
+            doc,
+            "button",
+            "zf-btn",
+            "zoar-mcp-bridge-allow-context"
+          );
+          allowCtxBtn.type = "button";
+          allowCtxBtn.dataset.allowContextAgent = agent.agentId;
+          allowCtxBtn.addEventListener("click", () => {
+            ZoarMcpGateway.openMetadataPermissionDialogForAgent(
+              this.#topChromeWindow(),
+              agent.agentId
+            );
+          });
+          actionGroup.append(allowCtxBtn);
+        }
+
+        const discBtn = el(
+          doc,
+          "button",
+          "zf-btn",
+          "zoar-mcp-bridge-disconnect"
+        );
+        discBtn.type = "button";
+        discBtn.dataset.disconnectAgent = agent.agentId;
+        discBtn.addEventListener("click", () => {
+          ZoarMcpGateway.disconnectAgent(agent.agentId);
+          this.#syncCurrentView();
+        });
+        actionGroup.append(discBtn);
+        row.append(info, actionGroup);
+        agentsBox.append(row);
+      }
+    } else {
+      if (this.#refs.agentsEmpty) {
+        this.#refs.agentsEmpty.hidden = false;
+      }
+      agentsBox.hidden = true;
+      this.#refs.mcpRevokeRow.hidden = true;
+    }
+
+    // 4. Bounded Redacted Local Activity Log
+    if (this.#refs.activityCount) {
+      doc.l10n.setAttributes(
+        this.#refs.activityCount,
+        "zoar-agents-activity-count",
+        {
+          count: mcpState.activityCount,
+          max: mcpState.activityMaxEntries,
+        }
+      );
+    }
+    if (this.#refs.clearActivityBtn) {
+      this.#refs.clearActivityBtn.disabled = mcpState.activityCount === 0;
+    }
+    const list = this.#refs.activityList;
+    if (list) {
+      list.textContent = "";
+      if (mcpState.recentActivity?.length) {
+        this.#refs.activityEmpty.hidden = true;
+        list.hidden = false;
+        for (const entry of mcpState.recentActivity) {
+          const item = el(doc, "div", "zf-activity-item");
+          item.setAttribute("role", "listitem");
+          item.dataset.auditSeq = String(entry.seq);
+          item.dataset.auditAction = entry.action;
+          item.dataset.auditOutcome = entry.outcome;
+          item.dataset.auditReason = entry.reasonCode;
+
+          const left = el(doc, "div", "zf-activity-left");
+          const actEl = el(
+            doc,
+            "span",
+            "zf-activity-action",
+            AUDIT_ACTION_L10N[entry.action]
+          );
+          if (!AUDIT_ACTION_L10N[entry.action]) {
+            actEl.textContent = entry.action;
+          }
+          const sub = el(doc, "div", "zf-activity-sub");
+          const timeEl = el(doc, "span");
+          timeEl.textContent = formatAuditTime(entry.timestamp);
+          const whoEl = el(doc, "span");
+          whoEl.textContent = entry.agentId
+            ? `${entry.claimedLabel} (${entry.agentId})`
+            : entry.claimedLabel;
+          const codeEl = el(doc, "span");
+          codeEl.textContent = entry.reasonCode;
+          sub.append(timeEl, whoEl, codeEl);
+          left.append(actEl, sub);
+
+          const right = el(doc, "div", "zf-activity-right");
+          const outcomePill = el(
+            doc,
+            "span",
+            "zf-outcome-pill",
+            AUDIT_OUTCOME_L10N[entry.outcome]
+          );
+          outcomePill.dataset.outcome = entry.outcome;
+          right.append(outcomePill);
+
+          item.append(left, right);
+          list.append(item);
+        }
+      } else {
+        this.#refs.activityEmpty.hidden = false;
+        list.hidden = true;
+      }
     }
   }
 }
