@@ -11,6 +11,8 @@ prefs = ["zoar.enabled=true"]
 
 ["browser_zoar_first_paint.js"]
 
+["browser_zoar_focus_clock.js"]
+
 ["browser_zoar_focus_settings.js"]
 
 ["browser_zoar_identity.js"]

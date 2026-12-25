@@ -146,9 +146,10 @@
     }
 
     &:is([data-zoar-search], [data-zoar-command]) {
-      #nav-bar-customization-target > :is(#zoar-atlas-button, #unified-extensions-button:not([attention], [open])) {
+      #nav-bar-customization-target > :is(#zoar-atlas-button, #zoar-clock-button, #unified-extensions-button:not([attention], [open])) {
         min-inline-size: 0;
         max-inline-size: 0;
+        margin-inline: 0;
         padding-inline: 0;
         overflow: clip;
         visibility: hidden;

@@ -15,6 +15,8 @@ import {
   syncFlexIslandCentering,
   syncZoarBookmarksVisibility,
 } from "moz-src:///browser/components/zoar/ui/chrome/ZoarEarlyChrome.sys.mjs";
+import { ZoarProfile } from "moz-src:///browser/components/zoar/ZoarStartup.sys.mjs";
+import { FocusClockController } from "moz-src:///browser/components/zoar/ui/clock/FocusClockController.sys.mjs";
 import { CommandCenterController } from "moz-src:///browser/components/zoar/ui/command-center/CommandCenterController.sys.mjs";
 import { DynamicDockController } from "moz-src:///browser/components/zoar/ui/navigation/DynamicDockController.sys.mjs";
 import { RadialSwitcherController } from "moz-src:///browser/components/zoar/ui/navigation/RadialSwitcherController.sys.mjs";
@@ -47,6 +49,7 @@ const NAV_STYLESHEETS = [
 const ISLAND_STYLESHEETS = [
   "chrome://browser/content/zoar/chrome.css",
   "chrome://browser/content/zoar/flex-island.css",
+  "chrome://browser/content/zoar/focus-clock.css",
 ];
 const NORMAL_ISLAND_STYLESHEETS = [
   ...ISLAND_STYLESHEETS,
@@ -74,6 +77,7 @@ export class ZoarChromeController {
   #commands;
   #overlays;
   #atlas;
+  #clock;
   #commandCenter;
   #dock;
   #radial;
@@ -416,6 +420,8 @@ export class ZoarChromeController {
   }
 
   #unmountIsland() {
+    this.#clock?.destroy();
+    this.#clock = null;
     this.#commandCenter?.destroy();
     this.#commandCenter = null;
     this.#islandLifetime?.abort();
@@ -481,6 +487,23 @@ export class ZoarChromeController {
           console.warn("Zoar could not release the Tab Atlas", error);
         }
         this.#atlas = null;
+      }
+
+      // Native Focus Clock (integrated inside Flex Island; isolated in Private Browsing)
+      if (this.#islandMounted) {
+        if (!this.#clock) {
+          this.#clock = new FocusClockController(
+            this.#window,
+            this.#navBar,
+            this.#isPrivate ? null : ZoarProfile.focusClock,
+            this.#overlays,
+            { isPrivate: this.#isPrivate }
+          );
+          this.#clock.mount();
+        }
+      } else if (this.#clock) {
+        this.#clock.destroy();
+        this.#clock = null;
       }
 
       if (this.#isPrivate) {
@@ -671,6 +694,8 @@ export class ZoarChromeController {
     this.#radial = null;
     this.#dock?.destroy();
     this.#dock = null;
+    this.#clock?.destroy();
+    this.#clock = null;
     this.#commandCenter?.destroy();
     this.#commandCenter = null;
     if (this.#atlas) {

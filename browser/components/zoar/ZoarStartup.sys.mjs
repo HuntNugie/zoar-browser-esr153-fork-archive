@@ -4,6 +4,7 @@
 
 import { ZoarFeatureFlags } from "moz-src:///browser/components/zoar/ZoarFeatureFlags.sys.mjs";
 import { FirefoxSessionAdapter } from "moz-src:///browser/components/zoar/adapters/firefox/FirefoxSessionAdapter.sys.mjs";
+import { FocusClockService } from "moz-src:///browser/components/zoar/clock/FocusClockService.sys.mjs";
 import { TabIdentityManager } from "moz-src:///browser/components/zoar/session/TabIdentityManager.sys.mjs";
 import { ZoarCommands } from "moz-src:///browser/components/zoar/commands/ZoarCommands.sys.mjs";
 import { WorkspaceRepository } from "moz-src:///browser/components/zoar/workspaces/WorkspaceRepository.sys.mjs";
@@ -23,6 +24,7 @@ export class ZoarProfileLifecycle {
   #tabIdentityManager = null;
   #workspaceRepository = null;
   #commands = null;
+  #focusClock = null;
   #createWorkspaceRepository;
 
   constructor(
@@ -70,6 +72,17 @@ export class ZoarProfileLifecycle {
       : null;
   }
 
+  get focusClock() {
+    if (!this.initialized) {
+      return null;
+    }
+    if (!this.#focusClock) {
+      this.#focusClock = new FocusClockService();
+      this.#focusClock.start();
+    }
+    return this.#focusClock;
+  }
+
   ensureInitialized() {
     if (this.#shutdown || !this.#featureFlags.enabled) {
       return false;
@@ -98,6 +111,8 @@ export class ZoarProfileLifecycle {
       this.#lifetime.abort();
       this.#commands?.shutdown();
       this.#commands = null;
+      this.#focusClock?.shutdown();
+      this.#focusClock = null;
       this.#tabIdentityManager = null;
       this.#workspaceRepository?.shutdown();
       this.#workspaceRepository = null;
