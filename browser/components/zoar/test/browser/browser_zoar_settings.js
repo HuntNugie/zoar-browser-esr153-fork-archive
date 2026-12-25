@@ -321,7 +321,20 @@ add_task(async function test_shortcuts_capture_conflicts_and_content_focus() {
     "Dock closed after content-focus test"
   );
 
-  // Focus <input> in website -> Zoar shortcut MUST NOT hijack typing!
+  // Alt+Shift+A toggles Tab Atlas directly from non-editable remote website content!
+  win.gBrowser.selectedBrowser.focus();
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
+  await TestUtils.waitForCondition(
+    () => win.document.getElementById("zoar-tab-atlas"),
+    "Alt+Shift+A opens Tab Atlas from non-editable remote website content"
+  );
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-tab-atlas"),
+    "Alt+Shift+A closes Tab Atlas cleanly"
+  );
+
+  // Focus <input> in website -> Zoar shortcuts MUST NOT hijack typing!
   win.gBrowser.selectedBrowser.focus();
   await SpecialPowers.spawn(pageTab.linkedBrowser, [], async () => {
     content.document.getElementById("field").focus();
@@ -331,15 +344,37 @@ add_task(async function test_shortcuts_capture_conflicts_and_content_focus() {
     "IMEStatus switches to ENABLED when remote web <input> is focused"
   );
   EventUtils.synthesizeKey("K", { altKey: true, shiftKey: true }, win);
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
   await new Promise(r => win.setTimeout(r, 80));
   Assert.ok(
-    !win.document.getElementById("zoar-dynamic-dock"),
-    "Zoar shortcut does NOT steal input while web <input> has focus"
+    !win.document.getElementById("zoar-dynamic-dock") &&
+      !win.document.getElementById("zoar-tab-atlas"),
+    "Zoar shortcuts do NOT steal input while web <input> has focus"
   );
 
-  // Native Ctrl+L & Ctrl+Tab remain completely intact!
+  // Native Ctrl+L works; idle-focused #urlbar (like startup / Ctrl+T) allows Alt+Shift+A,
+  // while active URL typing yields cleanly to the native address bar!
   EventUtils.synthesizeKey("l", { accelKey: true }, win);
   await TestUtils.waitForCondition(() => win.gURLBar.focused, "Native Ctrl+L works");
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
+  await TestUtils.waitForCondition(
+    () => win.document.getElementById("zoar-tab-atlas"),
+    "Alt+Shift+A opens Tab Atlas when #urlbar is idle-focused (startup / Ctrl+T)"
+  );
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-tab-atlas"),
+    "Alt+Shift+A closes Tab Atlas after idle-urlbar open"
+  );
+  win.gURLBar.focus();
+  win.gURLBar.setAttribute("usertyping", "true");
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
+  await new Promise(r => win.setTimeout(r, 80));
+  Assert.ok(
+    !win.document.getElementById("zoar-tab-atlas"),
+    "Alt+Shift+A yields when user is actively typing in #urlbar"
+  );
+  win.gURLBar.removeAttribute("usertyping");
   EventUtils.synthesizeKey("KEY_Escape", {}, win);
 
   // Reset shortcuts back to default via Zoar Settings

@@ -588,7 +588,7 @@ export class ZoarChromeController {
     const handlers = {
       atlas: () => {
         if (!this.#atlas) {
-          return;
+          return false;
         }
         const active = win.document.activeElement;
         const atlasPanel = win.document.getElementById("zoar-tab-atlas");
@@ -602,13 +602,14 @@ export class ZoarChromeController {
                 : null,
           })
         ) {
-          return;
+          return false;
         }
         this.#atlas.handleShortcut();
+        return true;
       },
       commandCenter: () => {
         if (!this.#commandCenter) {
-          return;
+          return false;
         }
         const cmdInput = win.document.getElementById("zoar-command-input");
         if (
@@ -616,13 +617,14 @@ export class ZoarChromeController {
             allowActiveElement: this.#commandCenter.isOpen ? cmdInput : null,
           })
         ) {
-          return;
+          return false;
         }
         this.#commandCenter.handleShortcut();
+        return true;
       },
       dock: () => {
         if (!this.#dock) {
-          return;
+          return false;
         }
         const active = win.document.activeElement;
         const dockPanel = win.document.getElementById("zoar-dynamic-dock");
@@ -632,13 +634,14 @@ export class ZoarChromeController {
               this.#dock.isOpen && dockPanel?.contains(active) ? active : null,
           })
         ) {
-          return;
+          return false;
         }
         this.#dock.handleShortcut();
+        return true;
       },
       radial: () => {
         if (!this.#radial) {
-          return;
+          return false;
         }
         const active = win.document.activeElement;
         const radialPanel = win.document.getElementById("zoar-radial-switcher");
@@ -650,9 +653,10 @@ export class ZoarChromeController {
                 : null,
           })
         ) {
-          return;
+          return false;
         }
         this.#radial.handleShortcut();
+        return true;
       },
     };
     this.#keysetLifetime = new win.AbortController();

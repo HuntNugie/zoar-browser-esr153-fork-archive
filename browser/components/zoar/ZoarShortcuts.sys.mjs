@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { KeyboardLockUtils } from "resource://gre/modules/KeyboardLockUtils.sys.mjs";
 import { ShortcutUtils } from "resource://gre/modules/ShortcutUtils.sys.mjs";
 import { hasNativeOverlay } from "moz-src:///browser/components/zoar/ui/chrome/NativeOverlay.sys.mjs";
 import {
@@ -740,16 +741,28 @@ export function canDispatchZoarShortcut(
   if (allowActiveElement && active === allowActiveElement) {
     return true;
   }
-  // Never hijack chrome popups, extension panels, URL bar, or chrome text inputs.
-  if (active?.closest?.("panel, menupopup, #urlbar")) {
+  // Never hijack chrome popups or extension panels.
+  if (active?.closest?.("panel, menupopup")) {
     return false;
+  }
+  // Allow Zoar navigation shortcuts (e.g. Alt+Shift+A) when #urlbar is merely
+  // idle-focused (startup / Ctrl+T New Tab), while yielding whenever autocomplete
+  // is open or the user is actively typing in the address bar.
+  if (active?.closest?.("#urlbar")) {
+    if (
+      win.gURLBar?.hasAttribute("open") ||
+      win.gURLBar?.hasAttribute("usertyping")
+    ) {
+      return false;
+    }
+    return true;
   }
   if (isEditableElement(active)) {
     return false;
   }
   const selectedBrowser = win.gBrowser?.selectedBrowser;
   if (selectedBrowser && active === selectedBrowser) {
-    // 1. Parent-process pages (e.g. about:preferences#zoar shortcut capture or search input)
+    // 1. Parent-process pages (e.g. about:zoar-settings, about:preferences)
     const contentDoc = selectedBrowser.contentDocument;
     if (contentDoc) {
       const contentActive = contentDoc.activeElement;
@@ -761,15 +774,20 @@ export function canDispatchZoarShortcut(
       if (isEditableElement(shadowActive)) {
         return false;
       }
+      return true;
     }
-    // 2. Remote web content (e10s): Gecko's widget IMEStatus reports ENABLED or
-    //    PASSWORD whenever a remote <input>, <textarea>, or [contenteditable]
-    //    has focus — zero page-DOM access or content scripts required!
+    // 2. Remote web content (e10s): only treat IMEStatus as an active remote
+    //    text input when the content process actually owns the input context
+    //    (INPUT_CONTEXT_ORIGIN_CONTENT). On GTK/Wayland, parent-origin IMEStatus
+    //    can remain ENABLED on non-editable pages.
     try {
-      const imeStatus = win.windowUtils?.IMEStatus;
+      const wu = win.windowUtils;
+      const imeStatus = wu?.IMEStatus;
+      const origin = wu?.inputContextOrigin;
       if (
         typeof imeStatus === "number" &&
-        imeStatus !== Ci.nsIDOMWindowUtils.IME_STATUS_DISABLED
+        imeStatus !== Ci.nsIDOMWindowUtils.IME_STATUS_DISABLED &&
+        origin === Ci.nsIDOMWindowUtils.INPUT_CONTEXT_ORIGIN_CONTENT
       ) {
         return false;
       }
@@ -781,11 +799,29 @@ export function canDispatchZoarShortcut(
   return true;
 }
 
+export function matchesParsedShortcut(event, parsed, isMac = defaultIsMac()) {
+  if (!event || !parsed) {
+    return false;
+  }
+  const wantCtrl = isMac ? parsed.ctrl : parsed.accel || parsed.ctrl;
+  const wantMeta = isMac ? parsed.accel : false;
+  if (
+    Boolean(event.ctrlKey) !== wantCtrl ||
+    Boolean(event.metaKey) !== wantMeta ||
+    Boolean(event.altKey) !== parsed.alt ||
+    Boolean(event.shiftKey) !== parsed.shift
+  ) {
+    return false;
+  }
+  return keyFromEventCodeOrKey(event) === parsed.key;
+}
+
 /**
  * Mounts a single native non-reserved XUL <keyset id="zoar-keyset"> in the
- * browser chrome window. Gecko delivers "command" events only when web content
- * did not preventDefault() the keystroke — preserving website interactions
- * while supporting Zoar shortcuts from non-editable webpage content.
+ * browser chrome window, paired with a system-group bubble keydown listener
+ * so modifier shortcuts (such as Alt+Shift+A) fire reliably across Wayland,
+ * X11, Caps Lock, and remote e10s pages while still respecting website
+ * preventDefault(), Keyboard Lock, IME composition, and editable inputs.
  */
 export function mountZoarKeyset(
   win,
@@ -804,6 +840,19 @@ export function mountZoarKeyset(
   }
   const keyset = doc.createXULElement("keyset");
   keyset.id = ZOAR_KEYSET_ID;
+  const activeEntries = [];
+  const dispatchedThisTick = new Set();
+  const dispatchAction = (actionId, handler) => {
+    if (dispatchedThisTick.has(actionId)) {
+      return false;
+    }
+    const dispatched = handler() !== false;
+    if (dispatched) {
+      dispatchedThisTick.add(actionId);
+      win.queueMicrotask(() => dispatchedThisTick.delete(actionId));
+    }
+    return dispatched;
+  };
 
   for (const actionId of ZOAR_SHORTCUT_ACTION_IDS) {
     const spec = bindings[actionId];
@@ -815,6 +864,7 @@ export function mountZoarKeyset(
     if (!parsed || RESERVED_NATIVE_SHORTCUTS.has(parsed.canonical)) {
       continue;
     }
+    activeEntries.push({ actionId, parsed, handler });
     const keyEl = doc.createXULElement("key");
     keyEl.id = `zoar-key-${actionId}`;
     keyEl.setAttribute("modifiers", parsed.xulModifiers);
@@ -826,7 +876,7 @@ export function mountZoarKeyset(
     keyEl.addEventListener(
       "command",
       () => {
-        handler();
+        dispatchAction(actionId, handler);
       },
       { signal }
     );
@@ -834,9 +884,37 @@ export function mountZoarKeyset(
   }
 
   doc.documentElement.appendChild(keyset);
+  const sysGroup = { mozSystemGroup: true };
+  const onKeyDown = event => {
+    if (
+      signal?.aborted ||
+      win.closed ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      KeyboardLockUtils.mustWaitForKeyboardLockRequestedReply(event)
+    ) {
+      return;
+    }
+    for (const entry of activeEntries) {
+      if (
+        (event.repeat && entry.actionId !== "radial") ||
+        !matchesParsedShortcut(event, entry.parsed, isMac)
+      ) {
+        continue;
+      }
+      if (dispatchAction(entry.actionId, entry.handler)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+  };
+  win.addEventListener("keydown", onKeyDown, sysGroup);
   signal?.addEventListener(
     "abort",
     () => {
+      win.removeEventListener("keydown", onKeyDown, sysGroup);
       keyset.remove();
     },
     { once: true }

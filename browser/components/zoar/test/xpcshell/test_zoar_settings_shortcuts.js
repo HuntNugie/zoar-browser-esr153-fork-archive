@@ -26,6 +26,7 @@ const {
   captureShortcutFromEvent,
   formatShortcutForAria,
   formatShortcutForDisplay,
+  matchesParsedShortcut,
   parseShortcut,
   readConfiguredShortcuts,
   resetSingleShortcut,
@@ -182,6 +183,22 @@ add_task(function test_shortcut_parsing_formatting_validation_and_conflicts() {
   Assert.equal(pAtlas.xulModifiers, "alt,shift");
   Assert.equal(pAtlas.xulKeyAttr, "key");
   Assert.equal(pAtlas.xulKeyValue, "A");
+  Assert.ok(
+    matchesParsedShortcut(
+      { key: "a", code: "KeyA", altKey: true, shiftKey: true, ctrlKey: false, metaKey: false },
+      pAtlas,
+      false
+    ),
+    "matchesParsedShortcut matches Alt+Shift+A via physical KeyA regardless of case"
+  );
+  Assert.ok(
+    !matchesParsedShortcut(
+      { key: "A", code: "KeyA", altKey: true, shiftKey: false, ctrlKey: false, metaKey: false },
+      pAtlas,
+      false
+    ),
+    "matchesParsedShortcut rejects missing Shift modifier"
+  );
 
   // Reject bare keys & Shift-only keys (protect website typing & IME)
   Assert.equal(parseShortcut("D", false), null);
