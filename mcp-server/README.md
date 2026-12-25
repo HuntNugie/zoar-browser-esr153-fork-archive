@@ -1,11 +1,11 @@
-# Zoar Browser MCP Sidecar (`@zoar/mcp-server`) — M5-03
+# Zoar Browser MCP Sidecar (`@zoar/mcp-server`) — P0 Read-Only Metadata (M5-01–M5-05)
 
-> **Status:** M5-03 Permission Gateway & Read-Only Metadata Tools (**default-deny parent-process authorization**; authentication and metadata authorization strictly separated; zero page-content access or browser mutations).
+> **Status:** M5-05 Gate G5 Security Validation (**P0 read-only metadata only**; default-deny parent-process authorization; authentication and metadata authorization strictly separated; Emergency Stop & redacted session audit log; zero page-content access or browser mutations).
 > **Modes:**
 > - **Mock mode (default, `ZOAR_MCP_MODE=mock`):** M5-01 synthetic fixtures only (`browserConnected: false`, `realProfileAccessed: false`, `synthetic: true`).
 > - **IPC mode (`ZOAR_MCP_MODE=ipc`):** Connects over a local Unix domain socket to an explicitly enabled, verified isolated Zoar Browser instance (`SEC-B1`–`SEC-B5`). Connection-only agents receive `PERMISSION_DENIED` on all metadata tools until the user explicitly approves a short-lived scoped grant via the native **"Allow browser context."** dialog (`synthetic: false`, origin-only URL projection).
 
-## Purpose (M5-01 + M5-02)
+## Purpose (M5-01–M5-05)
 
 This package connects local MCP `stdio` clients to Zoar Browser using the official MCP TypeScript SDK (`@modelcontextprotocol/server`), strict TypeScript, Zod v4 schemas, and a pluggable `ZoarGateway` interface:
 
@@ -55,9 +55,9 @@ Mock mode preserves all M5-01 contracts: deterministic synthetic fixtures for `z
 1. Provision a **disposable isolated test profile** (ordinary/daily profiles are rejected fail-closed by `ProfileEligibility.sys.mjs`):
    - Set `zoar.enabled = true` and `zoar.mcp.isolatedTestProfile = true` in the disposable profile's `user.js`.
    - Create a `0o600` non-symlink `<profile>/zoar-mcp-isolated.json` bound to that exact canonical profile path (`{"version":1,"isolatedTestProfile":true,"profilePath":"<canonical-profile-dir>"}`).
-2. Launch Zoar Browser on that isolated profile, open `about:zoar-settings#general` in a non-private window, and enable **Enable local MCP IPC (session only)**.
+2. Launch Zoar Browser on that isolated profile, open `about:zoar-settings#ai-agents` in a non-private window, and enable **Local AI Bridge (session only)**.
 3. Locate the non-secret runtime descriptor `<profile>/zoar-mcp/endpoint.json` (`0o600`, inside `0o700` `zoar-mcp/`, containing `protocolVersion`, `transport`, `socketPath`, `instanceId`, `profileHash`, `pid` — **never** any credential).
-4. Click **Pair an agent** in `about:zoar-settings#general` to open a bounded 60-second single-use pairing window bound to that exact non-private window (pairing stays closed by default; unsolicited `pair.request` calls are rejected silently with zero popups).
+4. Click **Pair an agent** in `about:zoar-settings#ai-agents` to open a bounded 60-second single-use pairing window bound to that exact non-private window (pairing stays closed by default; unsolicited `pair.request` calls are rejected silently with zero popups).
 5. Start the sidecar with explicit IPC environment variables (never pass credentials via CLI arguments):
 
 ```bash
@@ -82,18 +82,20 @@ node /absolute/path/to/zoar-browser/mcp-server/dist/src/index.js
 | `tab_list` | Synthetic tabs (`synthetic: true`) | `PERMISSION_DENIED` (zero mock fallback) | Authorized non-private tabs (`synthetic: false`, origin-only URLs, zero passive wakeups) |
 | `tab_get` | Synthetic tab DTO (`synthetic: true`) | `PERMISSION_DENIED` (zero mock fallback) | Single authorized tab DTO (`synthetic: false`, uniform `NOT_FOUND` non-oracle) |
 
-## Security Boundaries (M5-02)
+## Security Boundaries & Residual Risks (M5-01–M5-05)
 
 - **Default-off:** Zoar Browser starts with the local IPC bridge disabled (zero socket listener, zero `endpoint.json`, zero active credentials, zero auto-launched sidecar).
-- **Unix Domain Socket only (Linux PoC):** Socket lives in a private `0o700` non-symlink directory with `0o600` file permissions. Zero TCP/UDP/HTTP listeners, zero LAN exposure, zero remote debugging or Marionette.
-- **Explicit single-use user pairing:** Pairing requests expire in 60 seconds, are rate-limited, cannot be auto-approved by agents, fail closed on cancel/close/timeout/disconnect, and are refused in Private Browsing windows.
-- **Ephemeral memory-only credentials:** 256-bit CSPRNG credentials are stored only in process memory and bound to `(agentId, instanceId, profileHash, capabilities, issuedAt, expiresAt, revocationEpoch)`. Never persisted to `prefs.js`, `sessionstore`, `endpoint.json`, CLI args, URLs, logs, or MCP tool responses. Restarting Zoar requires fresh explicit enable + pairing.
+- **Unix Domain Socket only (Linux x86-64 glibc PoC):** Socket lives in an exclusively created `0o700` non-symlink directory with `0o600` file permissions. Zero TCP/UDP/HTTP listeners, zero LAN exposure, zero remote debugging or Marionette. Unsupported OS/arch/libc fail closed for MCP IPC without affecting ordinary browsing.
+- **Explicit single-use user pairing:** Pairing requests expire in 60 seconds, are rate-limited (`10/60s`), cannot be auto-approved by agents, fail closed on cancel/close/timeout/disconnect, and are refused in Private Browsing windows.
+- **Ephemeral memory-only credentials & grants:** 256-bit CSPRNG credentials and short-lived read-only metadata grants (`1–15 min`, default `5 min`) are stored only in process memory and cleared on revoke, Emergency Stop, or restart. Never persisted to `prefs.js`, `sessionstore`, `endpoint.json`, CLI args, URLs, logs, or MCP tool responses.
 - **Pre-allocation bounded framing:** Both stdio (`256 KiB`) and IPC (`64 KiB`) enforce size limits before payload allocation and JSON parsing.
-- **Connection-only scope:** Zero access to real tabs, workspaces, folders, history, cookies, passwords, page DOM, screenshots, clicks, typing, or browser preferences.
-- **OS threat-model honesty:** Local Unix domain sockets with `0o700`/`0o600` permissions protect against remote/LAN/web-origin and other-OS-user attackers, but cannot provide absolute isolation against a malicious process already executing with the same OS user privileges.
+- **Strict P0 read-only metadata scope:** Zero access to personal/ordinary profiles, Private Browsing, page DOM/content, cookies, history, passwords, screenshots, clicks, typing, or browser mutations.
+- **OS threat-model honesty:** Local Unix domain sockets (`0o700`/`0o600`) protect against remote/LAN/web-origin and cross-OS-user attackers, but cannot isolate against a malicious process already executing with the **same OS UID**, and Firefox JS/XPCOM retains a narrow residual POSIX check-to-use window around bind/rename.
 
-## Scope Comparison: M5-01 vs M5-02 vs M5-03
+## Milestone Scope (M5-01–M5-05)
 
 - **M5-01 (Accepted):** TypeScript `stdio` sidecar, pinned official MCP SDK, strict P0 tool schemas, `ZoarGateway` interface, and `MockZoarGateway`.
-- **M5-02 (This milestone):** Authenticated local Unix-socket IPC, explicit native-chrome pairing dialog, ephemeral credentials, revocation, and connection-only `zoar_status`. All 4 metadata tools remain denied in IPC mode.
-- **M5-03 (HOLD — requires PO approval):** Parent-process Zoar Permission Gateway wiring live scoped read-only P0 metadata DTOs (still denying private browsing, writes, and page content, preserving zero passive pending-tab loads).
+- **M5-02 + SEC-B1–B5 (Accepted):** Authenticated local Unix-socket IPC, fail-closed profile isolation, user-initiated pairing window, POSIX path safety, crash recovery, and Private Browsing isolation.
+- **M5-03 (Accepted):** Parent-process Zoar Permission Gateway wiring live scoped read-only P0 metadata DTOs with anti-drift pinning, scoped cursors, and zero passive pending-tab loads.
+- **M5-04 (Accepted):** Pure Focus `about:zoar-settings#ai-agents`, live multi-agent monitoring, per-agent revocation/disconnect, redacted session-only activity log, and Global Emergency Stop.
+- **M5-05 (Current — Gate G5):** End-to-end P0 MCP security regression, adversarial testing, and Gate G5 readiness validation (isolated test profiles only; personal profiles and P1/P2 remain out of scope).

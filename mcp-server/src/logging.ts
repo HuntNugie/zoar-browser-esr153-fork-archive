@@ -9,14 +9,18 @@ export type LogLevel = "info" | "warn" | "error";
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   /(bearer\s+)[a-z0-9._~+/=-]+/gi,
-  /([?&](?:token|key|secret|auth|session|password|passwd|apikey|api_key)=)[^&\s#]+/gi,
+  /([?&](?:token|key|secret|auth|session|password|passwd|apikey|api_key|credential)=)[^&\s#]+/gi,
+  /("?(?:credential|token|secret|password)"?\s*[:=]\s*"?)[^"\s,}]+/gi,
   /([a-z][a-z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/gi,
+  /\b([a-f0-9]{32,})\b/gi,
 ];
 
 export function redactDiagnosticText(input: string): string {
   let out = input;
   for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (_match, prefix: string) => `${prefix}[REDACTED]`);
+    out = out.replace(pattern, (match, prefix?: string) =>
+      prefix && prefix !== match ? `${prefix}[REDACTED]` : "[REDACTED]"
+    );
   }
   return out.replace(/[\r\n]+/g, " ").slice(0, 512);
 }

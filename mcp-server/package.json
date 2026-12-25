@@ -1,7 +1,7 @@
 {
   "name": "@zoar/mcp-server",
   "version": "0.1.0-m5-01",
-  "description": "Zoar Browser MCP stdio sidecar — M5-01 protocol mock and schema compatibility (read-only synthetic fixtures, no real browser connection).",
+  "description": "Zoar Browser MCP stdio sidecar — P0 read-only metadata (mock fixtures and authenticated local Unix IPC; zero page-content or mutation access).",
   "private": true,
   "type": "module",
   "engines": {

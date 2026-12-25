@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /**
- * Parent-process Zoar MCP Gateway singleton (M5-02 + SEC-B1..B5 Hardening).
+ * Parent-process Zoar MCP Gateway singleton (M5-02–M5-05 P0 Read-Only Metadata).
  *
  * Security & product invariants:
  * - Default-off at every startup: zero IPC listener, zero background sidecar,
@@ -18,7 +18,9 @@
  *   DOM overwrite, zero fallback to background windows when a private window is active).
  * - SEC-B3 / SEC-B4: Safe POSIX ownership/mode/confinement/symlink checks and
  *   liveness-verified startup cleanup of dead SIGKILL crash artifacts.
- * - Connection-only scope: M5-03 browsing metadata remains strictly PERMISSION_DENIED.
+ * - P0 read-only metadata scope: authentication never implies metadata permission;
+ *   explicit short-lived user grants are required via ZoarPermissionGateway; page
+ *   content access and browser mutations remain strictly PERMISSION_DENIED.
  */
 
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
@@ -1492,6 +1494,14 @@ export class ZoarMcpGatewayController {
     let windowId = null;
     if (!this.#permissionPrompter) {
       if (isForegroundWindowPrivate()) {
+        this.#recordAudit({
+          action: "permission.denied",
+          outcome: "denied",
+          reasonCode: "PRIVATE_WINDOW_ACTIVE",
+          agentId: authGrant.agentId,
+          claimedLabel: authGrant.claimedLabel,
+        });
+        this.#emitChange();
         this.#sendError(
           conn,
           req.id,
@@ -1506,6 +1516,14 @@ export class ZoarMcpGatewayController {
         top.closed ||
         lazy.PrivateBrowsingUtils.isWindowPrivate(top)
       ) {
+        this.#recordAudit({
+          action: "permission.denied",
+          outcome: "denied",
+          reasonCode: "NO_ELIGIBLE_WINDOW",
+          agentId: authGrant.agentId,
+          claimedLabel: authGrant.claimedLabel,
+        });
+        this.#emitChange();
         this.#sendError(
           conn,
           req.id,
@@ -1525,6 +1543,14 @@ export class ZoarMcpGatewayController {
       new Set(eligibility.allowedTestOrigins || [])
     );
     if (!context || !context.workspaces.length) {
+      this.#recordAudit({
+        action: "permission.denied",
+        outcome: "denied",
+        reasonCode: "NO_WORKSPACE_CONTEXT",
+        agentId: authGrant.agentId,
+        claimedLabel: authGrant.claimedLabel,
+      });
+      this.#emitChange();
       this.#sendError(
         conn,
         req.id,
@@ -1544,10 +1570,11 @@ export class ZoarMcpGatewayController {
     });
     if (!created.ok) {
       this.#recordAudit({
-        action: "pairing.denied",
+        action: "permission.denied",
         outcome: errorCodeToAuditOutcome(created.code),
         reasonCode: created.code || "PERMISSION_DENIED",
-        claimedLabel: req.clientLabel,
+        agentId: authGrant.agentId,
+        claimedLabel: authGrant.claimedLabel,
       });
       this.#emitChange();
       this.#sendError(conn, req.id, created.code, created.message);

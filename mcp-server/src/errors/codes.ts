@@ -7,11 +7,14 @@ import { redactDiagnosticText } from "../logging.js";
 
 export const ZOAR_ERROR_CODES = [
   "BRIDGE_DISABLED",
+  "EMERGENCY_STOP",
   "NOT_PAIRED",
+  "NOT_FOUND",
   "PERMISSION_DENIED",
   "APPROVAL_REQUIRED",
   "USER_DENIED",
   "APPROVAL_EXPIRED",
+  "RATE_LIMITED",
   "TARGET_STALE",
   "TAB_UNLOADED",
   "BUSY",

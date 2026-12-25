@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { ZoarMcpError } from "../../src/errors/codes.js";
+import { redactDiagnosticText } from "../../src/logging.js";
 import {
   loadIpcEndpointDescriptor,
   validateManagedSocketPath,
@@ -402,6 +403,132 @@ test("IpcZoarGateway fails closed when unpaired and forwards authorized M5-03 me
     assert.equal(statusAfter.accessLevel, "read-only-metadata");
   } finally {
     await liveGw.close();
+    await new Promise<void>(resolve => srv.close(() => resolve()));
+    fs.rmSync(sockDir, { recursive: true, force: true });
+  }
+});
+
+test("M5-05: EMERGENCY_STOP clears sidecar grant and preserves semantic error codes + hex redaction", async () => {
+  // 1. Verify defensive stderr redaction of raw 64-hex credentials and credential= pairs
+  const fakeCred = "a".repeat(64);
+  const redacted = redactDiagnosticText(
+    `auth failed credential=${fakeCred} raw=${fakeCred} bearer secretToken123`
+  );
+  assert.equal(redacted.includes(fakeCred), false);
+  assert.equal(redacted.includes("secretToken123"), false);
+
+  // 2. Verify EMERGENCY_STOP / NOT_FOUND / RATE_LIMITED propagation and grant clearing
+  const sockDir = `/tmp/zm-b50505-${(process.pid & 0xffffffff).toString(16).padStart(8, "0")}-05`;
+  fs.rmSync(sockDir, { recursive: true, force: true });
+  fs.mkdirSync(sockDir, { mode: 0o700 });
+  fs.chmodSync(sockDir, 0o700);
+  const sockPath = path.join(sockDir, "ipc.sock");
+  const ctx = { requestId: "req-m505", signal: new AbortController().signal };
+  let mode: "not_found" | "rate_limited" | "emergency_stop" = "not_found";
+
+  const srv = net.createServer(sock => {
+    const dec = new IpcFrameDecoder(MAX_IPC_FRAME_BYTES);
+    sock.on("data", chunk => {
+      for (const raw of dec.push(chunk)) {
+        const msg = raw as Record<string, unknown>;
+        const op = String(msg.op);
+        const id = String(msg.id);
+        if (op === "pair.request") {
+          sock.write(
+            encodeIpcFrame({
+              v: 1,
+              id,
+              ok: true,
+              result: {
+                paired: true,
+                agentId: "agent-m505",
+                claimedLabel: "M505 Agent",
+                instanceId: "inst-m505",
+                credential: "c".repeat(64),
+                capabilities: ["connection"],
+                issuedAt: Date.now(),
+                expiresAt: Date.now() + 60_000,
+                revocationEpoch: 1,
+              },
+            })
+          );
+        } else if (op === "metadata.tab_get" && mode === "not_found") {
+          sock.write(
+            encodeIpcFrame({
+              v: 1,
+              id,
+              ok: false,
+              error: { code: "NOT_FOUND", message: "Requested tab is not available." },
+            })
+          );
+        } else if (op === "permission.request" && mode === "rate_limited") {
+          sock.write(
+            encodeIpcFrame({
+              v: 1,
+              id,
+              ok: false,
+              error: { code: "RATE_LIMITED", message: "Too many permission requests." },
+            })
+          );
+        } else if (op === "connection.status" && mode === "emergency_stop") {
+          sock.write(
+            encodeIpcFrame({
+              v: 1,
+              id,
+              ok: false,
+              error: {
+                code: "EMERGENCY_STOP",
+                message: "Stopped by Zoar Emergency Stop.",
+              },
+            })
+          );
+        }
+      }
+    });
+  });
+
+  await new Promise<void>(resolve => srv.listen(sockPath, () => resolve()));
+  fs.chmodSync(sockPath, 0o600);
+
+  const gw = new IpcZoarGateway({
+    socketPath: sockPath,
+    instanceId: "inst-m505",
+    autoPairOnce: false,
+  });
+  try {
+    await gw.pair(ctx.signal);
+
+    // NOT_FOUND must NOT be coerced to INTERNAL_ERROR and must NOT clear connection grant
+    mode = "not_found";
+    await assert.rejects(
+      () => gw.getTab({ tabId: "tab-missing" }, ctx),
+      (err: unknown) => err instanceof ZoarMcpError && err.code === "NOT_FOUND"
+    );
+
+    // RATE_LIMITED must preserve semantic code
+    mode = "rate_limited";
+    await assert.rejects(
+      () =>
+        gw.requestMetadataPermission({
+          requestedCapabilities: ["metadata.tabs.read"],
+          signal: ctx.signal,
+        }),
+      (err: unknown) => err instanceof ZoarMcpError && err.code === "RATE_LIMITED"
+    );
+
+    // EMERGENCY_STOP must preserve semantic code AND clear in-memory grant immediately
+    mode = "emergency_stop";
+    await assert.rejects(
+      () => gw.getStatus(ctx),
+      (err: unknown) => err instanceof ZoarMcpError && err.code === "EMERGENCY_STOP"
+    );
+    // Subsequent call with autoPairOnce=false must fail with NOT_PAIRED (grant cleared!)
+    await assert.rejects(
+      () => gw.getStatus(ctx),
+      (err: unknown) => err instanceof ZoarMcpError && err.code === "NOT_PAIRED"
+    );
+  } finally {
+    await gw.close();
     await new Promise<void>(resolve => srv.close(() => resolve()));
     fs.rmSync(sockDir, { recursive: true, force: true });
   }

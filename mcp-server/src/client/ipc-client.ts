@@ -331,6 +331,7 @@ export class ZoarIpcClient {
         : "IPC request rejected by Zoar Browser.";
     if (
       code === "BRIDGE_DISABLED" ||
+      code === "EMERGENCY_STOP" ||
       code === "NOT_PAIRED" ||
       (clearGrantOnAuthFailure &&
         (code === "PERMISSION_DENIED" || code === "APPROVAL_EXPIRED"))

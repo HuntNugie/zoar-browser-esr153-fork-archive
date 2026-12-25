@@ -15,6 +15,8 @@ firefox-appdir = "browser"
 
 ["test_zoar_mcp_permission_gateway.js"]
 
+["test_zoar_mcp_security_g5.js"]
+
 ["test_zoar_navigation_projection.js"]
 
 ["test_zoar_settings_shortcuts.js"]

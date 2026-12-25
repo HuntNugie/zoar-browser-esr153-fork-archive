@@ -1,7 +1,7 @@
-# Zoar Browser Local IPC Contract (v1 — M5-02)
+# Zoar Browser Local IPC Contract (v1 — M5-02–M5-05)
 
-> **Scope:** M5-02 Authenticated Local IPC & Pairing (**connection-only**).
-> Browsing metadata (`workspace_list`, `folder_list`, `tab_list`, `tab_get`), page content, and mutation operations are **explicitly denied** in IPC v1 until M5-03+.
+> **Scope:** P0 Read-Only Metadata over Authenticated Local Unix Domain Socket IPC (M5-02 pairing + SEC-B1–B5 hardening + M5-03 Permission Gateway + M5-04 AI & Agents Settings, Activity Log & Emergency Stop + M5-05 Gate G5 Security Validation).
+> Authentication never grants metadata access automatically; explicit short-lived user grants are required. Page content access and browser mutations remain **strictly denied**.
 
 ## 1. Selected Transport (Linux PoC)
 
@@ -52,7 +52,7 @@ Request:
 }
 ```
 - **User-Initiated Bounded Pairing Window (`SEC-B2` / `SEC-B5`):** Pairing window defaults to **CLOSED** even when IPC is enabled. Unsolicited `pair.request` calls fail closed silently with `PERMISSION_DENIED` and zero modal popups.
-- Only when the user explicitly clicks **Pair an agent** in `about:zoar-settings#general` inside a trusted non-private window does a 60-second single-use pairing window open, bound to that exact originating window and monotonic `generation`.
+- Only when the user explicitly clicks **Pair an agent** in `about:zoar-settings#ai-agents` inside a trusted non-private window does a 60-second single-use pairing window open, bound to that exact originating window and monotonic `generation`.
 - Strict `MAX_PENDING_PAIRINGS = 1`: a second concurrent `pair.request` receives `BUSY` without replacing or disturbing the active confirmation dialog.
 - Rate-limited (`10/min`), rejected in Private Browsing; if the originating window closes or a Private Browsing window takes foreground, the pairing window closes immediately with zero fallback to background windows.
 - Approval returns ephemeral 256-bit CSPRNG `credential` strictly over the local Unix socket (held in memory only by the sidecar; never persisted or logged) and immediately closes the pairing window.
