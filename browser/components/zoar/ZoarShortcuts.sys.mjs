@@ -15,6 +15,12 @@ import {
 export const ZOAR_KEYSET_ID = "zoar-keyset";
 
 export const ZOAR_SHORTCUT_ACTIONS = Object.freeze({
+  atlas: Object.freeze({
+    id: "atlas",
+    pref: ZOAR_PREFS.SHORTCUT_ATLAS,
+    defaultSpec: "Alt+Shift+A",
+    hasMouseFallback: true,
+  }),
   commandCenter: Object.freeze({
     id: "commandCenter",
     pref: ZOAR_PREFS.SHORTCUT_COMMAND_CENTER,
@@ -36,6 +42,7 @@ export const ZOAR_SHORTCUT_ACTIONS = Object.freeze({
 });
 
 export const ZOAR_SHORTCUT_ACTION_IDS = Object.freeze([
+  "atlas",
   "commandCenter",
   "dock",
   "radial",

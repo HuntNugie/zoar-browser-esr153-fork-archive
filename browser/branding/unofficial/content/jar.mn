@@ -7,6 +7,9 @@ browser.jar:
   content/branding/about.png
   content/branding/about-logo.png
   content/branding/about-logo.svg
+  content/branding/zoar-hidden-path-color.svg
+  content/branding/zoar-hidden-path-mono.svg
+  content/branding/zoar-hidden-path-white.svg
   content/branding/about-logo@2x.png
   content/branding/about-wordmark.svg
   content/branding/about-logo-private.png

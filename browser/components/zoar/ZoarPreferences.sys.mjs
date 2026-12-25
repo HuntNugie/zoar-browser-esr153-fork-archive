@@ -12,6 +12,7 @@ export const ZOAR_PREFS = Object.freeze({
   COMMAND_CENTER: "zoar.ui.commandCenter.enabled",
   DOCK: "zoar.ui.dock.enabled",
   RADIAL: "zoar.ui.radial.enabled",
+  SHORTCUT_ATLAS: "zoar.shortcut.atlas",
   SHORTCUT_COMMAND_CENTER: "zoar.shortcut.commandCenter",
   SHORTCUT_DOCK: "zoar.shortcut.dock",
   SHORTCUT_RADIAL: "zoar.shortcut.radial",
@@ -33,6 +34,7 @@ export const ZOAR_UI_FLAG_LIST = Object.freeze([
 ]);
 
 export const ZOAR_SHORTCUT_PREF_LIST = Object.freeze([
+  ZOAR_PREFS.SHORTCUT_ATLAS,
   ZOAR_PREFS.SHORTCUT_COMMAND_CENTER,
   ZOAR_PREFS.SHORTCUT_DOCK,
   ZOAR_PREFS.SHORTCUT_RADIAL,

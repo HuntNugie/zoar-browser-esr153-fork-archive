@@ -545,19 +545,152 @@ add_task(async function test_radial_mru_tab_switcher_semantics_and_overflow() {
     () => !ctx.win.document.getElementById("zoar-radial-switcher")
   );
 
-  // Native Ctrl+Tab remains preserved (switches tab natively, does NOT open Radial).
+  // Radial Switcher replaces Ctrl+Tab in Zoar mode: forward, reverse, Escape cancel,
+  // release-Ctrl commit, zero pending-tab loading on highlight, and clean native fallback.
   registerCleanupFunction(() => {
     Services.prefs.clearUserPref("browser.engagement.ctrlTab.has-used");
+    Services.prefs.clearUserPref("zoar.ui.radial.enabled");
   });
+  await SimpleTest.promiseFocus(ctx.win);
+  ctx.win.resizeTo(1100, 740);
+  await TestUtils.waitForCondition(() => ctx.win.innerWidth >= 800);
+  focusChrome(ctx.win);
   const beforeCtrlTab = ctx.win.gBrowser.selectedTab;
+  const reqBeforeCtrlTab = docRequests;
+
+  // 1. Ctrl+Tab opens Radial Switcher in ctrlTabMode highlighting index 1 (next MRU)
+  EventUtils.synthesizeKey(
+    "KEY_Tab",
+    { ctrlKey: true, type: "keydown" },
+    ctx.win
+  );
+  const radialCtrl = await TestUtils.waitForCondition(
+    () => ctx.win.document.getElementById("zoar-radial-switcher"),
+    "Ctrl+Tab opens Radial Switcher in Zoar mode"
+  );
+  Assert.ok(
+    radialCtrl.hasAttribute("data-radial-ctrltab"),
+    "Radial opened via Ctrl+Tab marks ctrlTab release-to-confirm mode"
+  );
+  Assert.equal(
+    ctx.win.gBrowser.selectedTab,
+    beforeCtrlTab,
+    "Ctrl+Tab highlight does not immediately switch tabs before release"
+  );
+  Assert.equal(
+    radialCtrl.querySelector("[data-radial-highlighted]")?.dataset.radialIndex,
+    "1",
+    "Ctrl+Tab initially highlights next MRU tab (index 1)"
+  );
+
+  // 2. Holding Ctrl + Tab cycles forward; Ctrl+Shift+Tab cycles backward without loading pending tabs
+  EventUtils.synthesizeKey(
+    "KEY_Tab",
+    { ctrlKey: true, type: "keydown" },
+    ctx.win
+  );
+  Assert.equal(
+    radialCtrl.querySelector("[data-radial-highlighted]")?.dataset.radialIndex,
+    "2",
+    "Repeated Ctrl+Tab advances highlight forward"
+  );
+  EventUtils.synthesizeKey(
+    "KEY_Tab",
+    { ctrlKey: true, shiftKey: true, type: "keydown" },
+    ctx.win
+  );
+  Assert.equal(
+    radialCtrl.querySelector("[data-radial-highlighted]")?.dataset.radialIndex,
+    "1",
+    "Ctrl+Shift+Tab steps highlight backward"
+  );
+  Assert.ok(
+    !tPending2.tab.linkedPanel,
+    "Cycling Ctrl+Tab highlights never loads pending tabs"
+  );
+  Assert.equal(
+    docRequests,
+    reqBeforeCtrlTab,
+    "Zero document requests while cycling Ctrl+Tab Radial highlights"
+  );
+
+  // 3. Escape cancels without switching tabs, and subsequent Ctrl release is ignored
+  EventUtils.synthesizeKey("KEY_Escape", { ctrlKey: true }, ctx.win);
+  await TestUtils.waitForCondition(
+    () => !ctx.win.document.getElementById("zoar-radial-switcher"),
+    "Escape cancels Ctrl+Tab Radial Switcher"
+  );
+  EventUtils.synthesizeKey(
+    "KEY_Control",
+    { type: "keyup" },
+    ctx.win
+  );
+  Assert.equal(
+    ctx.win.gBrowser.selectedTab,
+    beforeCtrlTab,
+    "Escape cancellation keeps the original tab active"
+  );
+
+  // 4. Ctrl+Shift+Tab from closed opens Radial Switcher highlighting last MRU tab (reverse)
+  EventUtils.synthesizeKey(
+    "KEY_Tab",
+    { ctrlKey: true, shiftKey: true, type: "keydown" },
+    ctx.win
+  );
+  const radialRev = await TestUtils.waitForCondition(
+    () => ctx.win.document.getElementById("zoar-radial-switcher"),
+    "Ctrl+Shift+Tab opens Radial Switcher in reverse"
+  );
+  const lastIdx = String(ctx.win.gBrowser.openTabs.length - 1);
+  Assert.equal(
+    radialRev.querySelector("[data-radial-highlighted]")?.dataset.radialIndex,
+    lastIdx,
+    "Ctrl+Shift+Tab highlights reverse MRU tab"
+  );
+  EventUtils.synthesizeKey("KEY_Escape", {}, ctx.win);
+  await TestUtils.waitForCondition(
+    () => !ctx.win.document.getElementById("zoar-radial-switcher")
+  );
+
+  // 5. Ctrl+Tab + releasing Ctrl commits the highlighted tab switch cleanly
+  EventUtils.synthesizeKey(
+    "KEY_Tab",
+    { ctrlKey: true, type: "keydown" },
+    ctx.win
+  );
+  const radialCommit = await TestUtils.waitForCondition(() =>
+    ctx.win.document.getElementById("zoar-radial-switcher")
+  );
+  const targetTabId = radialCommit.querySelector("[data-radial-highlighted]")
+    ?.dataset.radialTab;
+  Assert.ok(targetTabId, "Highlighted target tab ID present before release");
+  EventUtils.synthesizeKey("KEY_Control", { type: "keyup" }, ctx.win);
+  await TestUtils.waitForCondition(
+    () =>
+      !ctx.win.document.getElementById("zoar-radial-switcher") &&
+      ctx.win.gBrowser.selectedTab !== beforeCtrlTab,
+    "Releasing Ctrl confirms selection and closes Radial Switcher"
+  );
+  Assert.ok(
+    !tPending2.tab.linkedPanel,
+    "Unselected pending tab remains unloaded after Ctrl+Tab commit"
+  );
+
+  // 6. Disabling zoar.ui.radial.enabled restores native Ctrl+Tab with zero Radial overlay
+  Services.prefs.setBoolPref("zoar.ui.radial.enabled", false);
+  await new Promise(r => ctx.win.setTimeout(r, 80));
+  const beforeNativeCtrlTab = ctx.win.gBrowser.selectedTab;
   EventUtils.synthesizeKey("KEY_Tab", { ctrlKey: true }, ctx.win);
   await TestUtils.waitForCondition(
-    () => ctx.win.gBrowser.selectedTab !== beforeCtrlTab
+    () => ctx.win.gBrowser.selectedTab !== beforeNativeCtrlTab,
+    "Native Ctrl+Tab resumes cleanly when Radial Switcher is disabled"
   );
   Assert.ok(
     !ctx.win.document.getElementById("zoar-radial-switcher"),
-    "Native Ctrl+Tab preserved and not hijacked by Radial"
+    "No Radial overlay mounted when zoar.ui.radial.enabled is false"
   );
+  Services.prefs.clearUserPref("zoar.ui.radial.enabled");
+  await new Promise(r => ctx.win.setTimeout(r, 80));
 
   // Multiwindow & Private isolation check.
   const otherWin = await BrowserTestUtils.openNewBrowserWindow();

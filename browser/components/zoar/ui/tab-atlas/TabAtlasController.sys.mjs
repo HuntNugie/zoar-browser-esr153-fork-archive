@@ -19,6 +19,7 @@ import {
 } from "moz-src:///browser/components/zoar/ui/chrome/NativeOverlay.sys.mjs";
 import {
   formatShortcutForAria,
+  formatShortcutForDisplay,
   readConfiguredShortcuts,
 } from "moz-src:///browser/components/zoar/ZoarShortcuts.sys.mjs";
 
@@ -207,6 +208,37 @@ export class TabAtlasController {
     if (this.#localized) {
       this.#document.l10n.removeResourceIds([FLUENT_RESOURCE]);
       this.#localized = false;
+    }
+  }
+
+  get isOpen() {
+    return Boolean(this.#scope);
+  }
+
+  handleShortcut() {
+    this.#toggle();
+    return true;
+  }
+
+  setShortcutHint(spec) {
+    if (!this.#button || this.#destroyed) {
+      return;
+    }
+    const aria = formatShortcutForAria(spec);
+    const display = formatShortcutForDisplay(spec);
+    if (aria) {
+      this.#button.setAttribute("aria-keyshortcuts", aria);
+    } else {
+      this.#button.removeAttribute("aria-keyshortcuts");
+    }
+    if (display) {
+      this.#document.l10n.setAttributes(
+        this.#button,
+        "zoar-atlas-toggle-with-shortcut",
+        { shortcut: display }
+      );
+    } else {
+      this.#document.l10n.setAttributes(this.#button, "zoar-atlas-toggle");
     }
   }
 

@@ -43,6 +43,20 @@ add_task(async function test_zoar_brand_strings_and_chrome_identity_box() {
     const label = readIdentityLabel();
     Assert.equal(label, "Zoar");
     Assert.ok(!/nightly|firefox/i.test(label), "No Nightly/Firefox brand leakage");
+    const identityIconImg = getComputedStyle(
+      document.getElementById("identity-icon")
+    ).listStyleImage;
+    Assert.ok(
+      identityIconImg.includes("zoar-hidden-path-white.svg"),
+      `Flex Island chrome identity icon uses original Hidden Path SVG: ${identityIconImg}`
+    );
+    const settingsFavicon = tab.linkedBrowser.contentDocument
+      ?.querySelector('link[rel~="icon"]')
+      ?.getAttribute("href");
+    Assert.ok(
+      settingsFavicon?.includes("zoar-hidden-path-color.svg"),
+      `Focus Settings favicon uses original Hidden Path SVG: ${settingsFavicon}`
+    );
   } finally {
     BrowserTestUtils.removeTab(tab);
   }
@@ -193,8 +207,29 @@ add_task(async function test_private_zero_tab_layout_and_native_navigation() {
     Assert.ok(!pending.linkedPanel, "Rendering the private Atlas does not restore a pending tab");
 
     EventUtils.synthesizeKey("KEY_Escape", {}, priv);
-    Assert.ok(!getAtlas(), "Escape closes the private Atlas");
+    Assert.ok(
+      !getAtlas(),
+      "Escape closes the private Atlas"
+    );
     Assert.equal(doc.activeElement, button, "Escape restores the toolbar focus");
+
+    // Alt+Shift+A keyboard shortcut toggles Private Tab Atlas cleanly
+    Assert.equal(
+      button.getAttribute("aria-keyshortcuts"),
+      "Alt+Shift+A",
+      "Tab Atlas button exposes Alt+Shift+A aria-keyshortcuts"
+    );
+    EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, priv);
+    await TestUtils.waitForCondition(
+      getAtlas,
+      "Alt+Shift+A opens Private Tab Atlas"
+    );
+    EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, priv);
+    await TestUtils.waitForCondition(
+      () => !getAtlas(),
+      "Alt+Shift+A closes Private Tab Atlas"
+    );
+
     button.doCommand();
     const opened = await TestUtils.waitForCondition(getAtlas, "Private Atlas can reopen");
     const target = [...opened.querySelectorAll(".zoar-atlas-card")].find(

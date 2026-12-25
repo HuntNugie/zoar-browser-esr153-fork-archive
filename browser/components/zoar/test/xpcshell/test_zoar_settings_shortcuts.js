@@ -177,6 +177,12 @@ add_task(function test_shortcut_parsing_formatting_validation_and_conflicts() {
   Assert.equal(pDock.xulKeyAttr, "key");
   Assert.equal(pDock.xulKeyValue, "D");
 
+  const pAtlas = parseShortcut("Alt+Shift+A", false);
+  Assert.equal(pAtlas.canonical, "Alt+Shift+A");
+  Assert.equal(pAtlas.xulModifiers, "alt,shift");
+  Assert.equal(pAtlas.xulKeyAttr, "key");
+  Assert.equal(pAtlas.xulKeyValue, "A");
+
   // Reject bare keys & Shift-only keys (protect website typing & IME)
   Assert.equal(parseShortcut("D", false), null);
   Assert.equal(parseShortcut("Space", false), null);
@@ -186,6 +192,7 @@ add_task(function test_shortcut_parsing_formatting_validation_and_conflicts() {
 
   // Validate against ALL critical native Firefox & OS shortcuts
   const defaults = readConfiguredShortcuts();
+  Assert.equal(defaults.atlas, "Alt+Shift+A", "Tab Atlas default shortcut is Alt+Shift+A");
   for (const reserved of [
     "Ctrl+L",
     "Ctrl+K",
@@ -215,7 +222,14 @@ add_task(function test_shortcut_parsing_formatting_validation_and_conflicts() {
     );
   }
 
-  // Duplicate Zoar shortcut rejected
+  // Duplicate Zoar shortcut rejected (including against Tab Atlas Alt+Shift+A)
+  const dupAtlas = validateShortcutAssignment("dock", "Alt+Shift+A", defaults, {
+    isMac: false,
+  });
+  Assert.ok(!dupAtlas.valid);
+  Assert.equal(dupAtlas.reason, "duplicate-zoar");
+  Assert.equal(dupAtlas.conflictWith, "atlas");
+
   const dup = validateShortcutAssignment("dock", "Alt+Shift+R", defaults, {
     isMac: false,
   });
@@ -243,12 +257,15 @@ add_task(function test_shortcut_parsing_formatting_validation_and_conflicts() {
   );
 
   // Single reset & reset all
+  saveShortcutAssignment("atlas", "Alt+Shift+M", { isMac: false });
   saveShortcutAssignment("dock", "Alt+Shift+K", { isMac: false });
   saveShortcutAssignment("radial", "Alt+Shift+J", { isMac: false });
+  Assert.equal(readConfiguredShortcuts(Services.prefs, false).atlas, "Alt+Shift+M");
   Assert.ok(resetSingleShortcut("dock").ok);
   Assert.equal(readConfiguredShortcuts(Services.prefs, false).dock, "Alt+Shift+D");
   Assert.equal(readConfiguredShortcuts(Services.prefs, false).radial, "Alt+Shift+J");
   Assert.ok(resetShortcutDefaults().ok);
+  Assert.equal(readConfiguredShortcuts(Services.prefs, false).atlas, "Alt+Shift+A");
   Assert.equal(readConfiguredShortcuts(Services.prefs, false).radial, "Alt+Shift+R");
 
   // Interactive capture helper checks

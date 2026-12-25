@@ -63,8 +63,7 @@ p {
 }
 
 .logo {
-  background: image-set(url("chrome://branding/content/about-logo-private.png"), url("chrome://branding/content/about-logo-private@2x.png") 2x) no-repeat center
-    center;
+  background: url("chrome://branding/content/zoar-hidden-path-white.svg") no-repeat center center;
   background-size: var(--size-image-xxlarge);
   display: inline-block;
   height: var(--size-image-xxlarge);

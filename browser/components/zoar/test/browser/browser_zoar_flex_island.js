@@ -557,3 +557,111 @@ add_task(async function test_bookmark_keyboard_command_without_chrome_star() {
     await SpecialPowers.popPrefEnv();
   }
 });
+
+add_task(async function test_flex_island_viewport_centering_and_import_button_hidden() {
+  const win = await openIslandWindow();
+  let priv;
+  try {
+    // 1. Standard desktop viewport: Flex Island centered on true viewport midpoint
+    win.resizeTo(1280, 760);
+    await TestUtils.waitForCondition(() => win.innerWidth >= 1100);
+    await new Promise(r => win.requestAnimationFrame(() => win.requestAnimationFrame(r)));
+    const navRect = win.document.getElementById("nav-bar").getBoundingClientRect();
+    const islandRect = win.document
+      .getElementById("zoar-flex-island-surface")
+      .getBoundingClientRect();
+    const centerDelta = Math.abs(
+      islandRect.left + islandRect.width / 2 - (navRect.left + navRect.width / 2)
+    );
+    Assert.lessOrEqual(
+      centerDelta,
+      2,
+      `Normal 1280px Flex Island centered on viewport midpoint (delta=${centerDelta.toFixed(1)}px)`
+    );
+
+    // 2. Zero Tab Interface: #PersonalToolbar MUST stay hidden even when #import-button is unhidden
+    const personalToolbar = win.document.getElementById("PersonalToolbar");
+    const importBtn = win.document.getElementById("import-button");
+    if (importBtn) {
+      const wasHidden = importBtn.hidden;
+      importBtn.hidden = false;
+      try {
+        Assert.equal(
+          personalToolbar.getBoundingClientRect().height,
+          0,
+          "Import Bookmarks onboarding button does not force a second toolbar row"
+        );
+      } finally {
+        importBtn.hidden = wasHidden;
+      }
+    }
+
+    // 3. Narrow 500px window: zero Atlas/Settings overlap or island overflow
+    win.resizeTo(500, 700);
+    await TestUtils.waitForCondition(() => win.innerWidth <= 560);
+    await new Promise(r => win.requestAnimationFrame(() => win.requestAnimationFrame(r)));
+    const narrowIsland = win.document
+      .getElementById("zoar-flex-island-surface")
+      .getBoundingClientRect();
+    const atlasBtn = win.document
+      .getElementById("zoar-atlas-button")
+      .getBoundingClientRect();
+    const panelBtn = win.document
+      .getElementById("PanelUI-button")
+      .getBoundingClientRect();
+    Assert.lessOrEqual(
+      atlasBtn.right,
+      narrowIsland.right + 1,
+      "Tab Atlas button stays inside Flex Island at 500px"
+    );
+    Assert.lessOrEqual(
+      atlasBtn.right,
+      panelBtn.left + 1,
+      "Tab Atlas button never overlaps PanelUI button at 500px"
+    );
+
+    // 4. Private window centering at 1280px & zero overflow at 500px
+    priv = await BrowserTestUtils.openNewBrowserWindow({ private: true });
+    await TestUtils.waitForCondition(
+      () =>
+        priv.document
+          .getElementById("navigator-toolbox")
+          ?.hasAttribute("data-zoar-private-chrome")
+    );
+    priv.resizeTo(1280, 760);
+    await TestUtils.waitForCondition(() => priv.innerWidth >= 1100);
+    await new Promise(r => priv.requestAnimationFrame(() => priv.requestAnimationFrame(r)));
+    const pNav = priv.document.getElementById("nav-bar").getBoundingClientRect();
+    const pIsland = priv.document
+      .getElementById("zoar-flex-island-surface")
+      .getBoundingClientRect();
+    const pDelta = Math.abs(
+      pIsland.left + pIsland.width / 2 - (pNav.left + pNav.width / 2)
+    );
+    Assert.lessOrEqual(
+      pDelta,
+      2,
+      `Private 1280px Flex Island centered on viewport midpoint (delta=${pDelta.toFixed(1)}px)`
+    );
+
+    priv.resizeTo(500, 700);
+    await TestUtils.waitForCondition(() => priv.innerWidth <= 560);
+    await new Promise(r => priv.requestAnimationFrame(() => priv.requestAnimationFrame(r)));
+    const pNarrowIsland = priv.document
+      .getElementById("zoar-flex-island-surface")
+      .getBoundingClientRect();
+    const pAtlas = priv.document
+      .getElementById("zoar-atlas-button")
+      .getBoundingClientRect();
+    Assert.lessOrEqual(
+      pAtlas.right,
+      pNarrowIsland.right + 1,
+      "Private Tab Atlas button stays inside Flex Island at 500px"
+    );
+  } finally {
+    if (priv && !priv.closed) {
+      await BrowserTestUtils.closeWindow(priv);
+    }
+    await BrowserTestUtils.closeWindow(win);
+  }
+});

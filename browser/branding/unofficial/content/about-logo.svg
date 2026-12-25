@@ -1,25 +1,4 @@
-<!-- This Source Code Form is subject to the terms of the Mozilla Public
-   - License, v. 2.0. If a copy of the MPL was not distributed with this
-   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
-  <defs>
-    <linearGradient id="z-bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1A1426"/>
-      <stop offset="55%" stop-color="#0B0B0D"/>
-      <stop offset="100%" stop-color="#140F1E"/>
-    </linearGradient>
-    <linearGradient id="z-ring" x1="24" y1="20" x2="232" y2="236" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#DCCEFF"/>
-      <stop offset="50%" stop-color="#BFA7F7"/>
-      <stop offset="100%" stop-color="#7354B1"/>
-    </linearGradient>
-    <linearGradient id="z-bar" x1="68" y1="68" x2="188" y2="188" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FDFBFF"/>
-      <stop offset="100%" stop-color="#DCCEFF"/>
-    </linearGradient>
-  </defs>
-  <rect x="14" y="14" width="228" height="228" rx="60" fill="url(#z-bg)"/>
-  <rect x="19" y="19" width="218" height="218" rx="55" stroke="url(#z-ring)" stroke-width="10"/>
-  <path d="M74 78H182C186.4 78 188.8 83.2 185.9 86.5L105.4 176H182" stroke="url(#z-bar)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="178" cy="176" r="14" fill="#BFA7F7"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360" viewBox="0 0 360 360" role="img" aria-labelledby="title desc">
+<title id="title">Zoar Hidden Path — refined candidate</title><desc id="desc">Two rounded unequal forms with a winding passage of negative space. H=240, W=H*(1+phi^-3), right crest offset H*phi^-3, base opening W*phi^-2. Bezier handles optically refined. Candidate, not cleared trademark.</desc>
+<path fill="#403858" d="M 31.67184 300.00000 L 31.67184 192 C 31.67184 123 95 60.00000 161 60.00000 C 200 60.00000 216 84 216 113 C 216 117 214 120 210 122 C 181 139 147 158 147 180 C 147 198 174 209 174 226 C 174 251 99 269 58 286 C 45 291 38 296 31.67184 300.00000 Z"/><path fill="#A99CD0" d="M 144.98447 300.00000 C 183 293 229 272 232 242 C 236 214 202 205 186 188 C 170 171 184 148 212 131 C 230 120 248 116.65631 261 116.65631 C 300 116.65631 328.32816 146 328.32816 190 L 328.32816 300.00000 Z"/>
 </svg>

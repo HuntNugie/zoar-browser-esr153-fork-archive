@@ -11,6 +11,8 @@ import { OverlayCoordinator } from "moz-src:///browser/components/zoar/ui/chrome
 import { ZoarTabStrip } from "moz-src:///browser/components/zoar/ui/chrome/ZoarTabStrip.sys.mjs";
 import {
   BOOKMARKS_VISIBILITY_PREF,
+  clearFlexIslandCentering,
+  syncFlexIslandCentering,
   syncZoarBookmarksVisibility,
 } from "moz-src:///browser/components/zoar/ui/chrome/ZoarEarlyChrome.sys.mjs";
 import { CommandCenterController } from "moz-src:///browser/components/zoar/ui/command-center/CommandCenterController.sys.mjs";
@@ -22,6 +24,7 @@ import {
 } from "moz-src:///browser/components/zoar/ZoarPreferences.sys.mjs";
 import {
   canDispatchZoarShortcut,
+  isEditableElement,
   mountZoarKeyset,
   readConfiguredShortcuts,
 } from "moz-src:///browser/components/zoar/ZoarShortcuts.sys.mjs";
@@ -340,6 +343,28 @@ export class ZoarChromeController {
     const { inputField } = urlbar;
     this.#islandLifetime = new win.AbortController();
     const { signal } = this.#islandLifetime;
+    const updateIslandCentering = () => {
+      if (!signal.aborted && !win.closed) {
+        syncFlexIslandCentering(win, this.#navBar);
+      }
+    };
+    const layoutObserver = new win.ResizeObserver(updateIslandCentering);
+    layoutObserver.observe(this.#navBar);
+    const panelButton = win.document.getElementById("PanelUI-button");
+    if (panelButton) {
+      layoutObserver.observe(panelButton);
+    }
+    const pbIndicator = this.#navBar.querySelector(
+      ".private-browsing-indicator-with-label"
+    );
+    if (pbIndicator) {
+      layoutObserver.observe(pbIndicator);
+    }
+    win.addEventListener("resize", updateIslandCentering, { signal });
+    signal.addEventListener("abort", () => layoutObserver.disconnect(), {
+      once: true,
+    });
+    updateIslandCentering();
     const enterSearch = () => this.#navBar.setAttribute("data-zoar-search", "");
     const exitSearch = () => this.#navBar.removeAttribute("data-zoar-search");
     inputField.addEventListener("input", enterSearch, { signal });
@@ -396,6 +421,7 @@ export class ZoarChromeController {
     this.#islandLifetime?.abort();
     this.#islandLifetime = null;
     this.#navBar?.removeAttribute("data-zoar-search");
+    clearFlexIslandCentering(this.#navBar);
     this.#islandSurface?.remove();
     this.#islandSurface = null;
     if (this.#islandMounted) {
@@ -459,6 +485,7 @@ export class ZoarChromeController {
 
       if (this.#isPrivate) {
         this.#refreshTabStrip(nav.effective.zeroTab);
+        this.#syncKeyset();
         this.#releaseEarlyChrome();
         return;
       }
@@ -551,12 +578,34 @@ export class ZoarChromeController {
     }
     const win = this.#window;
     const configured = readConfiguredShortcuts();
+    this.#atlas?.setShortcutHint(configured.atlas);
     const activeBindings = {
+      atlas: this.#atlas ? configured.atlas : "",
       commandCenter: this.#commandCenter ? configured.commandCenter : "",
       dock: this.#dock ? configured.dock : "",
       radial: this.#radial ? configured.radial : "",
     };
     const handlers = {
+      atlas: () => {
+        if (!this.#atlas) {
+          return;
+        }
+        const active = win.document.activeElement;
+        const atlasPanel = win.document.getElementById("zoar-tab-atlas");
+        if (
+          !canDispatchZoarShortcut(win, {
+            allowActiveElement:
+              this.#atlas.isOpen &&
+              atlasPanel?.contains(active) &&
+              !isEditableElement(active)
+                ? active
+                : null,
+          })
+        ) {
+          return;
+        }
+        this.#atlas.handleShortcut();
+      },
       commandCenter: () => {
         if (!this.#commandCenter) {
           return;

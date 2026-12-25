@@ -31,6 +31,9 @@ zoar-command-action-downloads = Open Downloads
 zoar-atlas-toggle =
     .label = Tab Atlas
     .tooltiptext = Toggle Tab Atlas
+zoar-atlas-toggle-with-shortcut =
+    .label = Tab Atlas
+    .tooltiptext = Toggle Tab Atlas ({ $shortcut })
 
 zoar-atlas-title = Tab Atlas
 zoar-atlas-private-title = Private tabs
@@ -225,6 +228,7 @@ zoar-radial-ring-label =
 zoar-radial-list-label =
     .aria-label = All open tabs in this window
 zoar-radial-hint = Enter to switch · Esc to cancel
+zoar-radial-hint-ctrltab = Release Ctrl to switch · Esc to cancel
 zoar-radial-show-all = All open tabs ({ $count })
 zoar-radial-hide-all = Hide list ({ $count })
 zoar-radial-empty = No open tabs available to switch.
@@ -276,14 +280,16 @@ zoar-settings-nav-command-center-desc = Local-only quick search across open tabs
 zoar-settings-nav-dock = Dynamic Dock
 zoar-settings-nav-dock-desc = Compact bottom icon dock for native pinned tabs with Manage Pinned Tabs.
 zoar-settings-nav-radial = Radial Tab Switcher
-zoar-settings-nav-radial-desc = MRU open-tab switcher with keyboard cycling and overflow list fallback.
+zoar-settings-nav-radial-desc = Default Ctrl+Tab MRU open-tab switcher with release-to-switch and overflow list fallback. Turn off to restore classic Ctrl+Tab.
 zoar-settings-dep-zero-tab = Native tab strip stays visible until both Black Flex Island and Tab Atlas are enabled.
 zoar-settings-dep-command-center = Command Center requires Black Flex Island to anchor to the address bar.
 
 zoar-settings-shortcuts-heading = Keyboard Shortcuts
-zoar-settings-shortcuts-desc = Customize Zoar navigation shortcuts. Standard browser shortcuts (Ctrl+L, Ctrl+K, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab) are always preserved.
+zoar-settings-shortcuts-desc = Customize Zoar navigation shortcuts. Ctrl+Tab opens Radial Tab Switcher while active, and standard browser shortcuts (Ctrl+L, Ctrl+K, Ctrl+T, Ctrl+W) are always preserved.
 zoar-settings-shortcuts-reset-all = Reset all defaults
 zoar-settings-shortcuts-reset-done = Zoar keyboard shortcuts restored to defaults.
+zoar-settings-shortcut-atlas = Tab Atlas
+zoar-settings-shortcut-atlas-desc = Open or close Tab Atlas while browsing.
 zoar-settings-shortcut-commandCenter = Command Center
 zoar-settings-shortcut-commandCenter-desc = Open or close local Command Center search.
 zoar-settings-shortcut-dock = Dynamic Dock
@@ -380,6 +386,7 @@ zoar-focus-appearance-details-body = Zoar switches the built-in System, Light, a
 
 zoar-focus-shortcut-edit = Edit
 zoar-focus-shortcut-done = Done
+zoar-focus-shortcut-search-atlas = Tab Atlas shortcut
 zoar-focus-shortcut-search-commandCenter = Command Center shortcut
 zoar-focus-shortcut-search-dock = Dynamic Dock shortcut
 zoar-focus-shortcut-search-radial = Radial Tab Switcher shortcut
@@ -392,7 +399,7 @@ zoar-focus-recovery-native-desc = Return immediately to the classic tab strip an
 zoar-focus-recovery-native-btn = Restore classic
 zoar-focus-recovery-defaults-desc = Re-enable default Zoar navigation surfaces (Flex Island, Zero Tab Interface, Tab Atlas, Command Center, Dynamic Dock, and Radial Tab Switcher).
 zoar-focus-recovery-defaults-btn = Re-enable defaults
-zoar-focus-recovery-shortcuts-desc = Restore Command Center, Dynamic Dock, and Radial Tab Switcher shortcuts to defaults.
+zoar-focus-recovery-shortcuts-desc = Restore Tab Atlas, Command Center, Dynamic Dock, and Radial Tab Switcher shortcuts to defaults.
 zoar-focus-recovery-theme-desc = Switch browser appearance back to the default System theme.
 
 # M5-02 Minimal Native Pairing Dialog & Local MCP Bridge (Connection Only)

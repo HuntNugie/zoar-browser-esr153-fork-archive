@@ -13,6 +13,7 @@ pref("zoar.ui.dock.enabled", true);
 pref("zoar.ui.radial.enabled", true);
 
 // User-configurable Zoar navigation shortcuts ("" disables an optional binding).
+pref("zoar.shortcut.atlas", "Alt+Shift+A");
 pref("zoar.shortcut.commandCenter", "Accel+Shift+Space");
 pref("zoar.shortcut.dock", "Alt+Shift+D");
 pref("zoar.shortcut.radial", "Alt+Shift+R");

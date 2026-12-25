@@ -30,6 +30,107 @@ export function syncZoarBookmarksVisibility(toolbox) {
   );
 }
 
+/**
+ * Computes exact viewport-centered CSS geometry for Black Flex Island so its
+ * horizontal midpoint aligns with the true viewport center (50vw) across
+ * maximized, standard, resized, and Private Browsing windows while degrading
+ * cleanly on narrow viewports without overlapping right-side controls.
+ */
+export function syncFlexIslandCentering(window, navBar) {
+  if (!window || window.closed || !navBar?.isConnected) {
+    return;
+  }
+  const doc = window.document;
+  const target = doc.getElementById("nav-bar-customization-target");
+  const urlbar = doc.getElementById("urlbar-container");
+  if (!target || !urlbar || target.parentNode !== navBar) {
+    return;
+  }
+  const navRect = navBar.getBoundingClientRect();
+  const vw = navRect.width || window.innerWidth;
+  if (vw <= 0) {
+    return;
+  }
+  if (navBar.hasAttribute("overflowing") || vw < 720) {
+    navBar.style.setProperty("--zoar-island-start-gap", "0px");
+    navBar.style.setProperty("--zoar-island-target-max", "none");
+    return;
+  }
+  const navStyle = window.getComputedStyle(navBar);
+  const isRtl = navStyle.direction === "rtl";
+  let leftEdgeMin = 0;
+  for (const child of target.children) {
+    if (child === urlbar) {
+      break;
+    }
+    if (child.localName === "toolbarspring" && child.id !== "vertical-spacer") {
+      continue;
+    }
+    const rect = child.getBoundingClientRect();
+    if (rect.width <= 0) {
+      continue;
+    }
+    const endPos = isRtl
+      ? navRect.right - rect.left
+      : rect.right - navRect.left;
+    if (endPos > leftEdgeMin) {
+      leftEdgeMin = endPos;
+    }
+  }
+  let rightEdgeMax = vw;
+  let afterTarget = false;
+  for (const child of navBar.children) {
+    if (child === target) {
+      afterTarget = true;
+      continue;
+    }
+    if (!afterTarget || child.id === "zoar-flex-island-surface") {
+      continue;
+    }
+    const rect = child.getBoundingClientRect();
+    if (rect.width <= 0) {
+      continue;
+    }
+    const startPos = isRtl
+      ? navRect.right - rect.right
+      : rect.left - navRect.left;
+    if (startPos < rightEdgeMax) {
+      rightEdgeMax = startPos;
+    }
+  }
+  const targetRect = target.getBoundingClientRect();
+  const targetStart = Math.max(
+    0,
+    isRtl ? navRect.right - targetRect.right : targetRect.left - navRect.left
+  );
+  leftEdgeMin = Math.max(leftEdgeMin, targetStart);
+  const preferredTrack = Math.min(720, Math.max(340, vw * 0.5));
+  const center = vw / 2;
+  const clearance = 8;
+  const maxSymmetricHalf = Math.min(
+    preferredTrack / 2,
+    center - leftEdgeMin - clearance,
+    rightEdgeMax - center - clearance
+  );
+  if (maxSymmetricHalf >= 130) {
+    const startGap = Math.max(0, center - maxSymmetricHalf - leftEdgeMin);
+    const targetMax = Math.max(
+      leftEdgeMin - targetStart + 160,
+      center + maxSymmetricHalf - targetStart
+    );
+    navBar.style.setProperty("--zoar-island-start-gap", `${startGap.toFixed(1)}px`);
+    navBar.style.setProperty("--zoar-island-target-max", `${targetMax.toFixed(1)}px`);
+  } else {
+    navBar.style.setProperty("--zoar-island-start-gap", "0px");
+    navBar.style.setProperty("--zoar-island-target-max", "none");
+  }
+}
+
+export function clearFlexIslandCentering(navBar) {
+  navBar?.style.removeProperty("--zoar-island-start-gap");
+  navBar?.style.removeProperty("--zoar-island-target-max");
+}
+
 const TOKEN_STYLESHEET = "chrome://browser/content/zoar/tokens.css";
 const ICONS_STYLESHEET = "chrome://browser/content/zoar/icons.css";
 const CHROME_STYLESHEET = "chrome://browser/content/zoar/chrome.css";
@@ -177,6 +278,7 @@ export function mountEarlyZoarChrome(window) {
       }
       islandSurface = null;
     }
+    clearFlexIslandCentering(navBar);
 
     if (ownsMarker) {
       ownsMarker = false;

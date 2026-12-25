@@ -49,6 +49,7 @@ export class RadialSwitcherView {
   #centerMeta;
   #centerState;
   #centerCounter;
+  #hint;
   #overflowToggle;
   #list;
   #status;
@@ -81,14 +82,14 @@ export class RadialSwitcherView {
     this.#centerMeta = element(doc, "span", "zoar-radial-center-meta");
     this.#centerState = element(doc, "span", "zoar-radial-center-state");
     this.#centerCounter = element(doc, "span", "zoar-radial-center-counter");
-    const hint = element(doc, "span", "zoar-radial-hint", "zoar-radial-hint");
+    this.#hint = element(doc, "span", "zoar-radial-hint", "zoar-radial-hint");
     this.#center.append(
       this.#centerIcon,
       this.#centerTitle,
       this.#centerMeta,
       this.#centerState,
       this.#centerCounter,
-      hint
+      this.#hint
     );
     this.#stage.append(this.#ring, this.#center);
 
@@ -138,6 +139,15 @@ export class RadialSwitcherView {
     }
     this.#layout = layout;
     this.panel.dataset.radialLayout = layout;
+  }
+
+  setCtrlTabMode(active) {
+    const isCtrlTab = Boolean(active);
+    this.panel.toggleAttribute("data-radial-ctrltab", isCtrlTab);
+    this.#document.l10n.setAttributes(
+      this.#hint,
+      isCtrlTab ? "zoar-radial-hint-ctrltab" : "zoar-radial-hint"
+    );
   }
 
   toggleOverflow(force) {

@@ -162,10 +162,20 @@ export const FOCUS_SETTINGS_ITEMS = Object.freeze([
     titleId: "zoar-settings-nav-radial",
     descId: "zoar-settings-nav-radial-desc",
     fallbackTitle: "Radial Tab Switcher",
-    fallbackDesc: "MRU open-tab switcher with keyboard cycling and overflow list fallback.",
-    keywords: "navigation radial tab switcher mru cycle recent open tabs",
+    fallbackDesc: "MRU open-tab switcher for Ctrl+Tab cycling with release-to-switch and overflow list fallback.",
+    keywords: "navigation radial tab switcher ctrl tab mru cycle recent open tabs",
   }),
   // Shortcuts
+  Object.freeze({
+    id: "shortcut-atlas",
+    category: "shortcuts",
+    controlId: "zoar-focus-shortcut-edit-atlas",
+    titleId: "zoar-focus-shortcut-search-atlas",
+    descId: "zoar-settings-shortcut-atlas-desc",
+    fallbackTitle: "Tab Atlas shortcut",
+    fallbackDesc: "Customize keyboard shortcut to open or close Tab Atlas.",
+    keywords: "shortcuts hotkey keybinding keyboard tab atlas alt shift a workspace",
+  }),
   Object.freeze({
     id: "shortcut-command-center",
     category: "shortcuts",

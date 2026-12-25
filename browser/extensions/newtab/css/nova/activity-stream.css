@@ -1449,8 +1449,19 @@ main.newtab-main section {
   display: inline-block;
   height: 64px;
   width: 64px;
-  background: image-set(url("chrome://branding/content/about-logo.png"), url("chrome://branding/content/about-logo@2x.png") 2x) no-repeat center;
+  background: url("chrome://branding/content/zoar-hidden-path-color.svg") no-repeat center;
   background-size: 64px;
+}
+@media (prefers-color-scheme: dark) {
+  .logo-and-wordmark .logo {
+    background-image: url("chrome://branding/content/zoar-hidden-path-white.svg");
+  }
+}
+.lightWallpaper .logo-and-wordmark .logo {
+  background-image: url("chrome://branding/content/zoar-hidden-path-color.svg");
+}
+.darkWallpaper .logo-and-wordmark .logo {
+  background-image: url("chrome://branding/content/zoar-hidden-path-white.svg");
 }
 .logo-and-wordmark .wordmark {
   background: url("chrome://branding/content/firefox-wordmark.svg") no-repeat center center;

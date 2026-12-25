@@ -43,7 +43,7 @@
 
 @supports (inset-inline-start: anchor(--zoar-address start)) {
   #navigator-toolbox:is([data-zoar-chrome], [data-zoar-private-chrome]) > #nav-bar:has(> #zoar-flex-island-surface) {
-    --zoar-island-track: clamp(340px, 53vw, 720px);
+    --zoar-island-track: clamp(340px, 50vw, 720px);
     --zoar-island-height: calc(var(--urlbar-min-height) + 4px);
     --zoar-island-outline: color-mix(in srgb, var(--zoar-color-primary) 34%, transparent);
     isolation: isolate;
@@ -52,16 +52,16 @@
       anchor-name: --zoar-island-end;
       flex: 1 1 auto;
       min-inline-size: 0;
-      max-inline-size: none;
+      max-inline-size: var(--zoar-island-target-max, none);
 
       @media (min-width: 720px) {
-        max-inline-size: calc(50% + var(--zoar-island-track) / 2 - 8px);
+        max-inline-size: var(--zoar-island-target-max, calc(50vw + var(--zoar-island-track) / 2));
       }
 
       > toolbarspring:not(#vertical-spacer):has(~ #urlbar-container) {
         min-inline-size: 0;
         max-inline-size: none;
-        flex: 0 1 clamp(0px, calc(24vw - 165px), 192px);
+        flex: 0 0 var(--zoar-island-start-gap, max(0px, calc(50vw - var(--zoar-island-track) / 2 - 136px)));
 
         @media (max-width: 620px) {
           display: none;
@@ -80,7 +80,8 @@
         width: auto;
 
         @media (max-width: 620px) {
-          min-inline-size: 92px;
+          flex: 1 1 0px;
+          min-inline-size: 64px;
         }
       }
 
@@ -100,7 +101,7 @@
 
     @media (max-width: 620px) {
       --toolbarbutton-outer-padding: 1px;
-      --toolbarbutton-inner-padding: 6px;
+      --toolbarbutton-inner-padding: 5px;
 
       > #PanelUI-button {
         margin-inline-start: 4px;
@@ -188,6 +189,10 @@
         display: none;
       }
 
+      #identity-box[pageproxystate="valid"].chromeUI #identity-icon {
+        list-style-image: url("chrome://branding/content/zoar-hidden-path-white.svg");
+      }
+
       .urlbar-input::selection {
         background-color: var(--zoar-color-primary);
         color: var(--zoar-flex-island-surface);
@@ -228,6 +233,19 @@
         content: var(--zoar-icon-search);
         -moz-context-properties: fill;
         fill: currentColor;
+      }
+    }
+
+    &[overflowing] > #nav-bar-customization-target {
+      max-inline-size: none;
+
+      > toolbarspring:not(#vertical-spacer):has(~ #urlbar-container) {
+        display: none;
+      }
+
+      > #urlbar-container {
+        flex: 1 1 auto;
+        min-inline-size: min(160px, 30vw);
       }
     }
 

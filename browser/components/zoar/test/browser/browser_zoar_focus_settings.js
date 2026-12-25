@@ -353,10 +353,29 @@ add_task(async function test_focus_settings_functional_controls_and_zero_passive
     "Zero Tab returns live"
   );
 
-  // 3. Shortcuts: Contextual editor -> reject native Ctrl+L -> assign Alt+Shift+K -> reset
+  // 3. Shortcuts: Tab Atlas row present + Contextual editor -> reject native Ctrl+L -> assign Alt+Shift+K -> reset
   browser.contentWindow.location.hash = "#shortcuts";
   await TestUtils.waitForCondition(() =>
-    doc.getElementById("zoar-focus-shortcut-edit-dock")
+    doc.getElementById("zoar-focus-shortcut-edit-atlas")
+  );
+  Assert.equal(
+    doc.getElementById("zoar-focus-shortcut-value-atlas")?.textContent
+      .replace(/\s+/g, ""),
+    "Alt+Shift+A",
+    "Focus Settings displays Tab Atlas default shortcut Alt+Shift+A"
+  );
+  // Test Alt+Shift+A toggles Tab Atlas while browsing
+  const atlasBtn = win.document.getElementById("zoar-atlas-button");
+  atlasBtn.focus();
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
+  await TestUtils.waitForCondition(
+    () => win.document.getElementById("zoar-tab-atlas"),
+    "Alt+Shift+A opens Tab Atlas in normal browsing window"
+  );
+  EventUtils.synthesizeKey("A", { altKey: true, shiftKey: true }, win);
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-tab-atlas"),
+    "Alt+Shift+A closes Tab Atlas cleanly"
   );
   Assert.ok(
     doc.getElementById("zoar-focus-shortcut-editor-dock").hidden,

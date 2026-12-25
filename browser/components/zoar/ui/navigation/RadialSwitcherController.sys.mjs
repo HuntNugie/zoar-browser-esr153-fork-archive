@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { KeyboardLockUtils } from "resource://gre/modules/KeyboardLockUtils.sys.mjs";
+import { ShortcutUtils } from "resource://gre/modules/ShortcutUtils.sys.mjs";
 import {
   hasNativeOverlay,
   observeNativeDismissal,
@@ -18,6 +20,16 @@ import {
 } from "moz-src:///browser/components/zoar/ui/navigation/RadialSwitcherView.sys.mjs";
 
 const FLUENT_RESOURCE = "browser/zoar.ftl";
+
+function isShortcutCaptureFocused(win) {
+  const chromeActive = win.document?.activeElement;
+  if (chromeActive?.dataset?.zoarShortcutCapture) {
+    return true;
+  }
+  const contentActive =
+    win.gBrowser?.selectedBrowser?.contentDocument?.activeElement;
+  return Boolean(contentActive?.dataset?.zoarShortcutCapture);
+}
 
 export class RadialSwitcherController {
   #window;
@@ -43,6 +55,13 @@ export class RadialSwitcherController {
     this.#document.l10n.addResourceIds([FLUENT_RESOURCE]);
     this.#localized = true;
     this.#lifetime = new win.AbortController();
+    const sysCapture = { capture: true, mozSystemGroup: true };
+    win.addEventListener("keydown", this.#onWindowKeyDown, sysCapture);
+    this.#lifetime.signal.addEventListener(
+      "abort",
+      () => win.removeEventListener("keydown", this.#onWindowKeyDown, sysCapture),
+      { once: true }
+    );
     this.#unregister = this.#coordinator.register(() => this.close(false));
   }
 
@@ -70,7 +89,49 @@ export class RadialSwitcherController {
     return this.open();
   }
 
-  open = () => {
+  #onWindowKeyDown = event => {
+    const win = this.#window;
+    if (
+      !this.#lifetime ||
+      win.closed ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229
+    ) {
+      return;
+    }
+    if (ShortcutUtils.getSystemActionForEvent(event) !== ShortcutUtils.CYCLE_TABS) {
+      return;
+    }
+    if (
+      win.fullScreen ||
+      win.PointerLock?.isActive ||
+      hasNativeOverlay(win) ||
+      isShortcutCaptureFocused(win) ||
+      KeyboardLockUtils.mustWaitForKeyboardLockRequestedReply(event)
+    ) {
+      return;
+    }
+    if (this.#scope) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#step(this.#scope, event.shiftKey ? -1 : 1);
+      return;
+    }
+    const visibleTabs = win.gBrowser?.visibleTabs;
+    if (!visibleTabs || visibleTabs.length < 2) {
+      return;
+    }
+    const snapshot = this.#commands.getSnapshot();
+    if (!snapshot?.graph) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.open({ ctrlTabMode: true, reverse: event.shiftKey });
+  };
+
+  open = ({ ctrlTabMode = false, reverse = false } = {}) => {
     const win = this.#window;
     const doc = this.#document;
     const snapshot = this.#commands.getSnapshot();
@@ -91,17 +152,22 @@ export class RadialSwitcherController {
       const closeSelf = () => this.close(false);
       this.#coordinator.activate(closeSelf);
       const view = new RadialSwitcherView(win);
+      view.setCtrlTabMode(Boolean(ctrlTabMode));
       const lifetime = new win.AbortController();
       const { signal } = lifetime;
       const session = projectRadialSession(
         snapshot,
         this.#commands.getTabActivity()
       );
+      if (reverse && session.candidates.length >= 2) {
+        session.highlightIndex = session.candidates.length - 1;
+      }
       const scope = (this.#scope = {
         view,
         lifetime,
         origin,
         session,
+        ctrlTabMode: Boolean(ctrlTabMode),
         busy: false,
         selectingTab: false,
       });
@@ -152,6 +218,54 @@ export class RadialSwitcherController {
       };
       doc.addEventListener("pointerdown", outside, capture);
       doc.addEventListener("focusin", outside, capture);
+
+      if (scope.ctrlTabMode) {
+        const sysCapture = { capture: true, mozSystemGroup: true };
+        const onCtrlKeyUp = event => {
+          if (scope !== this.#scope) {
+            return;
+          }
+          if (
+            event.key === "Control" ||
+            event.keyCode === win.KeyEvent.DOM_VK_CONTROL
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.#confirm(scope).catch(this.#fallback);
+          }
+        };
+        const onCtrlEscape = event => {
+          if (
+            scope !== this.#scope ||
+            event.isComposing ||
+            event.key !== "Escape"
+          ) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          this.close(true);
+        };
+        win.addEventListener("keyup", onCtrlKeyUp, sysCapture);
+        win.addEventListener("keydown", onCtrlEscape, sysCapture);
+        signal.addEventListener(
+          "abort",
+          () => {
+            win.removeEventListener("keyup", onCtrlKeyUp, sysCapture);
+            win.removeEventListener("keydown", onCtrlEscape, sysCapture);
+          },
+          { once: true }
+        );
+        win.addEventListener(
+          "blur",
+          () => {
+            if (scope === this.#scope) {
+              this.close(false);
+            }
+          },
+          listen
+        );
+      }
 
       // Dismiss if native UI switches tabs externally while Radial is open.
       win.gBrowser.tabContainer.addEventListener(

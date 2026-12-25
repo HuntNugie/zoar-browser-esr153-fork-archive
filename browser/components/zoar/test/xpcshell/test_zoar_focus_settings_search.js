@@ -131,6 +131,23 @@ add_task(function test_local_settings_search() {
     "Query 'dock' finds Shortcuts -> Dynamic Dock shortcut"
   );
 
+  // Query "atlas" -> BOTH Navigation -> Tab Atlas AND Shortcuts -> Tab Atlas shortcut!
+  const atlasResults = searchFocusSettings("atlas");
+  Assert.ok(
+    atlasResults.some(
+      r => r.category === "navigation" && r.controlId === "zoar-focus-pref-nav-atlas"
+    ),
+    "Query 'atlas' finds Navigation -> Tab Atlas"
+  );
+  Assert.ok(
+    atlasResults.some(
+      r =>
+        r.category === "shortcuts" &&
+        r.controlId === "zoar-focus-shortcut-edit-atlas"
+    ),
+    "Query 'atlas' finds Shortcuts -> Tab Atlas shortcut"
+  );
+
   // Multi-term query
   const multi = searchFocusSettings("native fallback");
   Assert.ok(
