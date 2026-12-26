@@ -7,10 +7,15 @@
   appearance: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  align-self: center;
   gap: 6px;
-  height: 28px;
-  margin-inline: 2px 6px;
-  padding: 0 9px;
+  min-height: 28px;
+  height: calc(var(--urlbar-min-height, 32px) - 4px);
+  margin-block: 0;
+  margin-inline: 2px 8px;
+  padding-block: 0;
+  padding-inline: 10px;
   border: none;
   border-radius: var(--zoar-radius-pill, 999px);
   background: transparent;
@@ -23,6 +28,7 @@
   white-space: nowrap;
   cursor: pointer;
   flex: 0 0 auto;
+  box-sizing: border-box;
   transition:
     background-color var(--zoar-motion-quick, 120ms) ease,
     color var(--zoar-motion-quick, 120ms) ease;
@@ -43,19 +49,25 @@
   }
 
   .zoar-clock-time {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
     letter-spacing: 0.01em;
   }
 
   .zoar-clock-countdown {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 2px 6px;
+    justify-content: center;
+    height: 18px;
+    padding-block: 0;
+    padding-inline: 6px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--zoar-color-primary, #bfa7f7) 24%, transparent);
     color: var(--zoar-color-primary, #bfa7f7);
     font-size: 11px;
     font-weight: 700;
+    line-height: 1;
 
     &[hidden] {
       display: none;
@@ -69,13 +81,14 @@
 
 @media (max-width: 620px) {
   #zoar-clock-button {
-    padding: 0 6px;
-    margin-inline: 1px 4px;
+    padding-inline: 7px;
+    margin-inline: 1px 6px;
     gap: 4px;
     font-size: 11px;
 
     .zoar-clock-countdown {
-      padding: 1px 5px;
+      height: 16px;
+      padding-inline: 5px;
       font-size: 10px;
     }
   }

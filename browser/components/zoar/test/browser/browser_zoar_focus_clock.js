@@ -81,6 +81,27 @@ add_task(async function test_focus_clock_flex_island_centering_lazy_popup_and_mo
     2,
     `Flex Island remains horizontally centered with idle clock (delta=${idleDelta.toFixed(1)}px)`
   );
+  const atlasIcon = win.document
+    .getElementById("zoar-atlas-button")
+    .querySelector(".toolbarbutton-icon");
+  const atlasCenterY =
+    (atlasIcon.getBoundingClientRect().top + atlasIcon.getBoundingClientRect().bottom) / 2;
+  const clockCenterY = (clockRect.top + clockRect.bottom) / 2;
+  const clockTextRect = win.document
+    .getElementById("zoar-clock-time")
+    .getBoundingClientRect();
+  const clockTextCenterY = (clockTextRect.top + clockTextRect.bottom) / 2;
+  const islandCenterY = (islandRect.top + islandRect.bottom) / 2;
+  Assert.lessOrEqual(
+    Math.abs(clockCenterY - islandCenterY),
+    1,
+    `Idle clock button vertically centered in Flex Island (clock=${clockCenterY.toFixed(2)}, island=${islandCenterY.toFixed(2)})`
+  );
+  Assert.lessOrEqual(
+    Math.abs(clockTextCenterY - atlasCenterY),
+    1,
+    `Idle clock text vertically aligned with Tab Atlas icon (text=${clockTextCenterY.toFixed(2)}, atlas=${atlasCenterY.toFixed(2)})`
+  );
 
   // 3. Click clock -> opens anchored popup with 3 modes (Alarm, Timer, Pomodoro)
   await SimpleTest.promiseFocus(win);
@@ -199,6 +220,23 @@ add_task(async function test_focus_clock_flex_island_centering_lazy_popup_and_mo
     activeDelta,
     2,
     `Flex Island stays horizontally centered with active countdown (delta=${activeDelta.toFixed(1)}px)`
+  );
+  const activeClockRect = clockBtn.getBoundingClientRect();
+  const activeCountdownRect = win.document
+    .getElementById("zoar-clock-countdown")
+    .getBoundingClientRect();
+  const activeIslandCenterY = (activeIslandRect.top + activeIslandRect.bottom) / 2;
+  Assert.lessOrEqual(
+    Math.abs((activeClockRect.top + activeClockRect.bottom) / 2 - activeIslandCenterY),
+    1,
+    "Active clock button stays vertically centered in Flex Island"
+  );
+  Assert.lessOrEqual(
+    Math.abs(
+      (activeCountdownRect.top + activeCountdownRect.bottom) / 2 - activeIslandCenterY
+    ),
+    1,
+    "Active countdown pill stays vertically centered in Flex Island"
   );
 
   // Switching browser tab does not interrupt countdown
