@@ -18,7 +18,13 @@ export function hasNativeOverlay(window) {
   );
 }
 
-export function observeNativeDismissal(window, browserArea, signal, onDismiss) {
+export function observeNativeDismissal(
+  window,
+  browserArea,
+  signal,
+  onDismiss,
+  { isOwnedPopup = null } = {}
+) {
   const doc = window.document;
   const capture = { signal, capture: true };
   const check = () => {
@@ -41,9 +47,16 @@ export function observeNativeDismissal(window, browserArea, signal, onDismiss) {
   doc.addEventListener(
     "popupshowing",
     event => {
-      if (event.target.localName !== "tooltip") {
-        onDismiss();
+      if (event.target.localName === "tooltip") {
+        return;
       }
+      if (
+        typeof isOwnedPopup === "function" &&
+        isOwnedPopup(event.target, event)
+      ) {
+        return;
+      }
+      onDismiss();
     },
     capture
   );

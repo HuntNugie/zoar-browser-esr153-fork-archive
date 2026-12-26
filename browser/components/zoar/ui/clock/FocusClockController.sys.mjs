@@ -53,6 +53,9 @@ export class FocusClockController {
   #mountLifetime = null;
   #unsubscribeService = null;
   #unregisterOverlay = null;
+  #overlayCloseHandler = null;
+  #ownedPopups = new Set();
+  #lastInternalPointerTarget = null;
   #privateTickTimer = null;
   #toastEl = null;
   #toastTimer = null;
@@ -152,8 +155,9 @@ export class FocusClockController {
     );
 
     if (this.#overlays) {
-      this.#unregisterOverlay = this.#overlays.register(() =>
-        this.close({ restoreFocus: false })
+      this.#overlayCloseHandler = () => this.close({ restoreFocus: false });
+      this.#unregisterOverlay = this.#overlays.register(
+        this.#overlayCloseHandler
       );
     }
 
@@ -301,6 +305,87 @@ export class FocusClockController {
     }
   }
 
+  #isNodeInsidePopupOrOwned(node, event = null) {
+    const root = this.#popupView?.element;
+    if (!root) {
+      return false;
+    }
+    const checkNode = n => {
+      if (!n || typeof n.nodeType !== "number") {
+        return false;
+      }
+      if (root.contains(n) || this.#button?.contains(n)) {
+        return true;
+      }
+      for (const popup of this.#ownedPopups) {
+        if (popup === n || popup.contains?.(n)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (checkNode(node)) {
+      return true;
+    }
+    if (event?.originalTarget && checkNode(event.originalTarget)) {
+      return true;
+    }
+    if (typeof event?.composedPath === "function") {
+      for (const pathNode of event.composedPath()) {
+        if (checkNode(pathNode)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  #isOwnedNativePopup(popupNode) {
+    const root = this.#popupView?.element;
+    if (!root || !popupNode) {
+      return false;
+    }
+    const isSelectPopup =
+      popupNode.id === "ContentSelectDropdownPopup" ||
+      popupNode.parentElement?.id === "ContentSelectDropdown";
+    if (isSelectPopup) {
+      const active = this.#doc.activeElement;
+      const fromActive =
+        active && root.contains(active) && active.matches?.("select");
+      const fromPointer =
+        this.#lastInternalPointerTarget &&
+        root.contains(this.#lastInternalPointerTarget) &&
+        Boolean(this.#lastInternalPointerTarget.closest?.("select"));
+      return Boolean(fromActive || fromPointer);
+    }
+
+    if (popupNode.id === "DateTimePickerPanel") {
+      const active = this.#doc.activeElement;
+      return Boolean(active && root.contains(active));
+    }
+
+    // Native context menus (e.g., Cut/Copy/Paste) opened directly on an input inside the popup
+    if (
+      popupNode.localName === "menupopup" &&
+      popupNode.triggerNode &&
+      root.contains(popupNode.triggerNode)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  #trackOwnedPopup(popupNode, signal) {
+    this.#ownedPopups.add(popupNode);
+    popupNode.addEventListener(
+      "popuphidden",
+      () => {
+        this.#ownedPopups.delete(popupNode);
+      },
+      { once: true, signal }
+    );
+  }
+
   async open(mode = null) {
     if (this.#destroyed || this.#popupOpen || !this.#button || this.#window.closed) {
       return false;
@@ -308,7 +393,7 @@ export class FocusClockController {
     if (hasNativeOverlay(this.#window)) {
       return false;
     }
-    this.#overlays?.activate(() => this.close({ restoreFocus: false }));
+    this.#overlays?.activate(this.#overlayCloseHandler);
 
     // Lazy module import: zero popup overhead until first user interaction.
     if (!this.#popupClassPromise) {
@@ -321,9 +406,12 @@ export class FocusClockController {
       return false;
     }
 
+    this.#ownedPopups.clear();
+    this.#lastInternalPointerTarget = null;
     this.#popupView = new PopupViewClass(this.#window, this.#service, {
       isPrivate: this.#isPrivate,
       onClose: opts => this.close(opts),
+      hasOwnedPopupOpen: () => this.#ownedPopups.size > 0,
     });
 
     const snap = this.#isPrivate
@@ -339,15 +427,15 @@ export class FocusClockController {
     this.#popupLifetime = new this.#window.AbortController();
     const { signal } = this.#popupLifetime;
 
-    // Outside-click dismissal
+    // Outside-click dismissal (preserves clicks inside popup, native anonymous
+    // form controls, and native dropdowns/pickers owned by the popup).
     this.#doc.addEventListener(
       "pointerdown",
       event => {
-        const target = event.target;
-        if (
-          this.#popupView?.element?.contains(target) ||
-          this.#button?.contains(target)
-        ) {
+        if (this.#isNodeInsidePopupOrOwned(event.target, event)) {
+          if (this.#popupView?.element?.contains(event.target)) {
+            this.#lastInternalPointerTarget = event.target;
+          }
           return;
         }
         this.close({ restoreFocus: false });
@@ -355,10 +443,49 @@ export class FocusClockController {
       { signal, capture: true }
     );
 
-    // Native security & permission prompt priority: dismiss immediately
+    // Dismiss when user intentionally moves focus outside the popup (e.g., clicking
+    // into a remote web page <browser> or focusing the address bar), while NEVER
+    // dismissing for transient picker focus shifts or owned dropdowns.
+    this.#doc.addEventListener(
+      "focusin",
+      event => {
+        if (this.#ownedPopups.size > 0) {
+          return;
+        }
+        const target = event.target;
+        if (
+          !target ||
+          target === this.#doc ||
+          target === this.#doc.body ||
+          target === this.#doc.documentElement
+        ) {
+          return;
+        }
+        if (this.#isNodeInsidePopupOrOwned(target, event)) {
+          return;
+        }
+        this.close({ restoreFocus: false });
+      },
+      { signal, capture: true }
+    );
+
+    // Native security & permission prompt priority: dismiss immediately for
+    // external browser/security overlays while preserving popups owned by Focus Clock.
     const browserArea = this.#doc.getElementById("browser");
-    observeNativeDismissal(this.#window, browserArea, signal, () =>
-      this.close({ restoreFocus: false })
+    observeNativeDismissal(
+      this.#window,
+      browserArea,
+      signal,
+      () => this.close({ restoreFocus: false }),
+      {
+        isOwnedPopup: popupNode => {
+          if (this.#isOwnedNativePopup(popupNode)) {
+            this.#trackOwnedPopup(popupNode, signal);
+            return true;
+          }
+          return false;
+        },
+      }
     );
 
     if (this.#isPrivate) {
@@ -374,6 +501,8 @@ export class FocusClockController {
       return;
     }
     this.#popupOpen = false;
+    this.#ownedPopups.clear();
+    this.#lastInternalPointerTarget = null;
     this.#popupLifetime?.abort();
     this.#popupLifetime = null;
     this.#popupView?.destroy();

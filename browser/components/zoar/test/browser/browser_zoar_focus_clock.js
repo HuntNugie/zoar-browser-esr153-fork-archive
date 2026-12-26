@@ -545,3 +545,214 @@ add_task(async function test_focus_clock_bundled_audio_decode_sound_toggle_and_a
   unsub2();
   svc.shutdown();
 });
+
+add_task(async function test_focus_clock_popup_stability_native_dropdown_and_valid_dismissals() {
+  resetClockState();
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  registerCleanupFunction(async () => {
+    resetClockState();
+    if (!win.closed) {
+      await BrowserTestUtils.closeWindow(win);
+    }
+  });
+  win.resizeTo(1280, 760);
+  const clockBtn = await waitForClockButton(win);
+  await TestUtils.waitForCondition(() => win.innerWidth >= 1100);
+  await SimpleTest.promiseFocus(win);
+
+  // Open Focus Clock popup -> Alarm tab -> + New alarm
+  EventUtils.synthesizeMouseAtCenter(clockBtn, {}, win);
+  await TestUtils.waitForCondition(() =>
+    Boolean(win.document.getElementById("zoar-clock-popup"))
+  );
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-tab-alarm"),
+    {},
+    win
+  );
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-alarm-add"),
+    {},
+    win
+  );
+
+  const hourInput = win.document.getElementById("zoar-clock-alarm-hour");
+  const minInput = win.document.getElementById("zoar-clock-alarm-minute");
+  const labelInput = win.document.getElementById("zoar-clock-alarm-label");
+  const schedSelect = win.document.getElementById("zoar-clock-alarm-schedule");
+
+  // Fill unsaved alarm configuration
+  hourInput.value = "14";
+  minInput.value = "45";
+  labelInput.value = "Deep Work Session";
+
+  // Helper to select a Repeat option via REAL native #ContentSelectDropdownPopup click
+  async function waitForSelectPopupShown() {
+    return new Promise(resolve => {
+      const onShown = event => {
+        if (
+          event.target?.id === "ContentSelectDropdownPopup" ||
+          event.target?.parentElement?.id === "ContentSelectDropdown"
+        ) {
+          win.document.removeEventListener("popupshown", onShown, true);
+          resolve(event.target);
+        }
+      };
+      win.document.addEventListener("popupshown", onShown, true);
+    });
+  }
+
+  async function pickRepeatViaNativeDropdown(optionIndex, expectedValue) {
+    const shownPromise = waitForSelectPopupShown();
+    EventUtils.synthesizeMouseAtCenter(schedSelect, {}, win);
+    const selectPopup = await shownPromise;
+
+    Assert.ok(
+      Boolean(win.document.getElementById("zoar-clock-popup")),
+      `Focus Clock popup stays open when Repeat dropdown opens for ${expectedValue}`
+    );
+
+    const items = selectPopup.querySelectorAll("menuitem");
+    Assert.greater(items.length, optionIndex, "Native dropdown populated with recurrence options");
+    const hiddenPromise = BrowserTestUtils.waitForPopupEvent(selectPopup, "hidden");
+    EventUtils.synthesizeMouseAtCenter(items[optionIndex], {}, win);
+    await hiddenPromise;
+
+    Assert.ok(
+      Boolean(win.document.getElementById("zoar-clock-popup")),
+      `Focus Clock popup stays open after choosing ${expectedValue}`
+    );
+    Assert.equal(schedSelect.value, expectedValue, `Repeat dropdown selected ${expectedValue}`);
+    Assert.equal(hourInput.value, "14", "Unsaved hour preserved across dropdown selection");
+    Assert.equal(minInput.value, "45", "Unsaved minute preserved across dropdown selection");
+    Assert.equal(labelInput.value, "Deep Work Session", "Unsaved label preserved across dropdown selection");
+  }
+
+  // Test ALL five recurrence modes through real native dropdown clicks:
+  // 0=once, 1=daily, 2=weekdays, 3=weekends, 4=custom
+  await pickRepeatViaNativeDropdown(1, "daily");
+  await pickRepeatViaNativeDropdown(2, "weekdays");
+  await pickRepeatViaNativeDropdown(3, "weekends");
+  await pickRepeatViaNativeDropdown(0, "once");
+  await pickRepeatViaNativeDropdown(4, "custom");
+
+  // Custom days row is visible and interactive without dismissing popup
+  const daysRow = win.document.querySelector(".zoar-clock-days-row");
+  Assert.equal(daysRow.hidden, false, "Custom recurrence days row revealed");
+  const sunBtn = daysRow.querySelector('[data-day="0"]');
+  EventUtils.synthesizeMouseAtCenter(sunBtn, {}, win);
+  Assert.equal(sunBtn.getAttribute("aria-pressed"), "true", "Custom day toggled");
+  Assert.ok(Boolean(win.document.getElementById("zoar-clock-popup")), "Popup stays open on custom day toggle");
+
+  // Toggling Sound preference inside header preserves popup AND unsaved alarm form!
+  const soundBtn = win.document.getElementById("zoar-clock-sound-toggle");
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+  await TestUtils.waitForCondition(() => soundBtn.getAttribute("aria-pressed") === "false");
+  Assert.ok(Boolean(win.document.getElementById("zoar-clock-popup")), "Popup stays open on sound mute toggle");
+  Assert.equal(labelInput.value, "Deep Work Session", "Unsaved alarm label preserved across sound toggle");
+  Assert.equal(schedSelect.value, "custom", "Unsaved Repeat selection preserved across sound toggle");
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+  await TestUtils.waitForCondition(() => soundBtn.getAttribute("aria-pressed") === "true");
+
+  // Pressing Escape while native Repeat dropdown is open closes ONLY the dropdown (NOT Focus Clock popup!)
+  const shownForEsc = waitForSelectPopupShown();
+  EventUtils.synthesizeMouseAtCenter(schedSelect, {}, win);
+  const selectPopup = await shownForEsc;
+  const hiddenForEsc = BrowserTestUtils.waitForPopupEvent(selectPopup, "hidden");
+  EventUtils.synthesizeKey("KEY_Escape", {}, win);
+  await hiddenForEsc;
+  Assert.ok(
+    Boolean(win.document.getElementById("zoar-clock-popup")),
+    "Escape while native Repeat dropdown is open closes dropdown without closing Focus Clock popup"
+  );
+
+  // Save alarm -> verify DOM stability across a 1-second visual tick -> Edit alarm
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-alarm-save"),
+    {},
+    win
+  );
+  await TestUtils.waitForCondition(
+    () => win.document.querySelectorAll(".zoar-clock-alarm-item").length === 1
+  );
+  const editBtnBeforeTick = win.document.querySelector(".zoar-clock-alarm-item .zoar-clock-mini-btn");
+  await new Promise(r => win.setTimeout(r, 1150));
+  const editBtnAfterTick = win.document.querySelector(".zoar-clock-alarm-item .zoar-clock-mini-btn");
+  Assert.equal(
+    editBtnAfterTick,
+    editBtnBeforeTick,
+    "Alarm list DOM is not torn down on 1-second clock ticks"
+  );
+  EventUtils.synthesizeMouseAtCenter(editBtnAfterTick, {}, win);
+  Assert.equal(
+    win.document.getElementById("zoar-clock-alarm-form").hidden,
+    false,
+    "Clicking Edit opens alarm edit form cleanly"
+  );
+  Assert.equal(labelInput.value, "Deep Work Session", "Edit form loaded existing alarm label");
+
+  // Timer & Pomodoro unsaved configuration preserved across ticks & sound toggles
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-tab-timer"),
+    {},
+    win
+  );
+  const timerMin = win.document.getElementById("zoar-clock-timer-m");
+  timerMin.value = "7";
+  timerMin.dispatchEvent(new win.Event("input", { bubbles: true }));
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+  await new Promise(r => win.setTimeout(r, 1150));
+  Assert.equal(timerMin.value, "7", "Unsaved Timer duration input preserved across tick and sound toggle");
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-tab-pomodoro"),
+    {},
+    win
+  );
+  const pomoDetails = win.document.getElementById("zoar-clock-pomo-settings");
+  pomoDetails.open = true;
+  const pomoFocus = win.document.getElementById("zoar-clock-pomo-focus-min");
+  pomoFocus.value = "35";
+  pomoFocus.dispatchEvent(new win.Event("input", { bubbles: true }));
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+  await new Promise(r => win.setTimeout(r, 1150));
+  Assert.equal(pomoFocus.value, "35", "Unsaved Pomodoro focus input preserved across tick and sound toggle");
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+
+  // Valid Dismissal 1: Clicking Focus Clock button again closes popup
+  EventUtils.synthesizeMouseAtCenter(clockBtn, {}, win);
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-clock-popup"),
+    "Clicking Focus Clock button toggles popup closed"
+  );
+
+  // Valid Dismissal 2a: Intentional click outside popup on browser chrome closes popup
+  EventUtils.synthesizeMouseAtCenter(clockBtn, {}, win);
+  await TestUtils.waitForCondition(() => Boolean(win.document.getElementById("zoar-clock-popup")));
+  EventUtils.synthesizeMouse(win.document.getElementById("nav-bar"), 160, 20, {}, win);
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-clock-popup"),
+    "Intentional click outside popup on browser chrome dismisses Focus Clock popup"
+  );
+
+  // Valid Dismissal 2b: Moving focus intentionally to web content <browser> closes popup
+  EventUtils.synthesizeMouseAtCenter(clockBtn, {}, win);
+  await TestUtils.waitForCondition(() => Boolean(win.document.getElementById("zoar-clock-popup")));
+  win.gBrowser.selectedBrowser.focus();
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-clock-popup"),
+    "Intentional focus into web content dismisses Focus Clock popup"
+  );
+
+  // Valid Dismissal 3: Higher-priority native security/permission popup STILL dismisses Focus Clock
+  EventUtils.synthesizeMouseAtCenter(clockBtn, {}, win);
+  await TestUtils.waitForCondition(() => Boolean(win.document.getElementById("zoar-clock-popup")));
+  const permPopup = win.document.getElementById("notification-popup") || win.document.getElementById("appMenu-popup");
+  Assert.ok(permPopup, "Native browser/permission panel exists");
+  permPopup.dispatchEvent(new win.Event("popupshowing", { bubbles: true, cancelable: true }));
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-clock-popup"),
+    "Higher-priority native security/permission panel immediately dismisses Focus Clock popup"
+  );
+});

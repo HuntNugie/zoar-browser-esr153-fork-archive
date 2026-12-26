@@ -74,12 +74,20 @@ export class FocusClockPopupView {
   #service;
   #isPrivate;
   #onClose;
+  #hasOwnedPopupOpen;
   #root = null;
   #lifetime = null;
   #activeMode = "timer";
   #editingAlarmId = null; // null = hidden, "__new__" = creating, else alarm id
   #alarmFormVisible = false;
   #lastSnapshot = null;
+  #lastRingingKey = "";
+  #lastMissedKey = "";
+  #lastAlarmListKey = "";
+  #lastTimerDurationMs = null;
+  #timerInputsDirty = false;
+  #lastPomoConfigKey = "";
+  #pomoConfigDirty = false;
 
   // Header refs
   #timeEl = null;
@@ -129,12 +137,17 @@ export class FocusClockPopupView {
   #pomoLongInput = null;
   #pomoCyclesInput = null;
 
-  constructor(window, service, { isPrivate = false, onClose }) {
+  constructor(
+    window,
+    service,
+    { isPrivate = false, onClose, hasOwnedPopupOpen = () => false }
+  ) {
     this.#window = window;
     this.#doc = window.document;
     this.#service = service;
     this.#isPrivate = isPrivate;
     this.#onClose = onClose;
+    this.#hasOwnedPopupOpen = hasOwnedPopupOpen;
   }
 
   get element() {
@@ -258,11 +271,19 @@ export class FocusClockPopupView {
       this.setMode(this.#activeMode);
     }
 
-    // Keyboard dismissal (Escape)
+    // Keyboard dismissal (Escape) — yield when a native select/picker dropdown
+    // belonging to this popup is open so Escape only closes that dropdown first.
     root.addEventListener(
       "keydown",
       event => {
         if (event.key === "Escape") {
+          if (
+            event.defaultPrevented ||
+            event.isComposing ||
+            this.#hasOwnedPopupOpen()
+          ) {
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
           this.#onClose({ restoreFocus: true });
@@ -409,13 +430,11 @@ export class FocusClockPopupView {
       opt.textContent = txt;
       this.#alarmSchedSelect.append(opt);
     }
-    this.#alarmSchedSelect.addEventListener(
-      "change",
-      () => {
-        this.#alarmDaysRow.hidden = this.#alarmSchedSelect.value !== "custom";
-      },
-      { signal }
-    );
+    const syncCustomDaysRow = () => {
+      this.#alarmDaysRow.hidden = this.#alarmSchedSelect.value !== "custom";
+    };
+    this.#alarmSchedSelect.addEventListener("input", syncCustomDaysRow, { signal });
+    this.#alarmSchedSelect.addEventListener("change", syncCustomDaysRow, { signal });
     schedWrap.append(schedSpan, this.#alarmSchedSelect);
     timeRow.append(hrWrap, minWrap, schedWrap);
 
@@ -620,6 +639,7 @@ export class FocusClockPopupView {
       b.addEventListener(
         "click",
         () => {
+          this.#timerInputsDirty = false;
           this.#service.setTimerDuration(mins * 60 * 1000);
           this.#syncTimerInputsFromMs(mins * 60 * 1000);
         },
@@ -642,6 +662,13 @@ export class FocusClockPopupView {
         max: String(max),
         value: String(defVal),
       });
+      inp.addEventListener(
+        "input",
+        () => {
+          this.#timerInputsDirty = true;
+        },
+        { signal }
+      );
       inp.addEventListener("change", () => this.#applyTimerInputs(), { signal });
       wrap.append(sp, inp);
       return { wrap, inp };
@@ -670,6 +697,7 @@ export class FocusClockPopupView {
         } else if (st === "paused") {
           this.#service.resumeTimer();
         } else {
+          this.#timerInputsDirty = false;
           const ms = this.#readTimerInputsMs();
           this.#service.startTimer(ms);
         }
@@ -710,6 +738,7 @@ export class FocusClockPopupView {
   }
 
   #applyTimerInputs() {
+    this.#timerInputsDirty = false;
     const ms = this.#readTimerInputsMs();
     this.#service.setTimerDuration(ms);
   }
@@ -816,6 +845,13 @@ export class FocusClockPopupView {
         min: String(min),
         max: String(max),
       });
+      inp.addEventListener(
+        "input",
+        () => {
+          this.#pomoConfigDirty = true;
+        },
+        { signal }
+      );
       wrap.append(sp, inp);
       return { wrap, inp };
     };
@@ -837,6 +873,7 @@ export class FocusClockPopupView {
     applyBtn.addEventListener(
       "click",
       () => {
+        this.#pomoConfigDirty = false;
         this.#service.configurePomodoro({
           focusMin: Number(this.#pomoFocusInput.value),
           shortBreakMin: Number(this.#pomoShortInput.value),
@@ -925,6 +962,13 @@ export class FocusClockPopupView {
       return;
     }
     const ringing = snapshot.ringingAlarm ?? null;
+    const nextKey = ringing
+      ? `${ringing.eventKey}|${ringing.title}|${ringing.body}`
+      : "";
+    if (nextKey === this.#lastRingingKey) {
+      return;
+    }
+    this.#lastRingingKey = nextKey;
     if (!ringing) {
       this.#ringingBanner.hidden = true;
       this.#ringingBanner.replaceChildren();
@@ -955,29 +999,51 @@ export class FocusClockPopupView {
 
   #renderAlarms(snapshot) {
     const doc = this.#doc;
-    // Missed alarms banner
-    if (snapshot.missedAlarms.length) {
-      this.#missedBox.hidden = false;
-      this.#missedBox.replaceChildren();
-      const text = el(doc, "span", "zoar-clock-missed-text");
-      const first = snapshot.missedAlarms[0];
-      const tStr = formatAlarmTime(first.hour, first.minute, {
-        use24Hour: snapshot.use24Hour,
-      });
-      text.textContent =
-        snapshot.missedAlarms.length === 1
-          ? `Missed alarm: ${first.label || tStr} (${tStr})`
-          : `Missed ${snapshot.missedAlarms.length} alarms (latest ${tStr})`;
-      const dismissBtn = el(doc, "button", "zoar-clock-btn zoar-clock-btn-ghost zoar-clock-btn-sm", {
-        id: "zoar-clock-missed-dismiss",
-        type: "button",
-      });
-      dismissBtn.textContent = "Dismiss";
-      dismissBtn.addEventListener("click", () => this.#service.dismissMissedAlarms());
-      this.#missedBox.append(text, dismissBtn);
-    } else {
-      this.#missedBox.hidden = true;
+    // Missed alarms banner (only rebuild when missed alarm data or 24h format changes)
+    const missedKey = snapshot.missedAlarms.length
+      ? `${snapshot.use24Hour}|${snapshot.missedAlarms.length}|${snapshot.missedAlarms[0].alarmId}|${snapshot.missedAlarms[0].scheduledAt}`
+      : "";
+    if (missedKey !== this.#lastMissedKey) {
+      this.#lastMissedKey = missedKey;
+      if (snapshot.missedAlarms.length) {
+        this.#missedBox.hidden = false;
+        this.#missedBox.replaceChildren();
+        const text = el(doc, "span", "zoar-clock-missed-text");
+        const first = snapshot.missedAlarms[0];
+        const tStr = formatAlarmTime(first.hour, first.minute, {
+          use24Hour: snapshot.use24Hour,
+        });
+        text.textContent =
+          snapshot.missedAlarms.length === 1
+            ? `Missed alarm: ${first.label || tStr} (${tStr})`
+            : `Missed ${snapshot.missedAlarms.length} alarms (latest ${tStr})`;
+        const dismissBtn = el(doc, "button", "zoar-clock-btn zoar-clock-btn-ghost zoar-clock-btn-sm", {
+          id: "zoar-clock-missed-dismiss",
+          type: "button",
+        });
+        dismissBtn.textContent = "Dismiss";
+        dismissBtn.addEventListener("click", () => this.#service.dismissMissedAlarms());
+        this.#missedBox.append(text, dismissBtn);
+      } else {
+        this.#missedBox.hidden = true;
+        this.#missedBox.replaceChildren();
+      }
     }
+
+    // Alarm list (only rebuild when alarm list or 24h format changes — never tear down
+    // buttons/switches during 1-second clock ticks so focus and clicks stay stable!)
+    const alarmListKey =
+      `${snapshot.use24Hour}|` +
+      snapshot.alarms
+        .map(
+          a =>
+            `${a.id}:${a.hour}:${a.minute}:${a.enabled ? 1 : 0}:${a.schedule}:${(a.days || []).join(",")}:${a.label}`
+        )
+        .join(";");
+    if (alarmListKey === this.#lastAlarmListKey) {
+      return;
+    }
+    this.#lastAlarmListKey = alarmListKey;
 
     this.#alarmList.replaceChildren();
     this.#alarmEmpty.hidden = snapshot.alarms.length > 0;
@@ -1040,7 +1106,13 @@ export class FocusClockPopupView {
     this.#timerDisplay.textContent = formatCountdown(t.remainingMs);
     const active = t.status === "running" || t.status === "paused";
     this.#timerCustomRow.hidden = active;
-    if (!active && !this.#timerCustomRow.contains(this.#doc.activeElement)) {
+    if (
+      !active &&
+      !this.#timerInputsDirty &&
+      !this.#timerCustomRow.contains(this.#doc.activeElement) &&
+      t.durationMs !== this.#lastTimerDurationMs
+    ) {
+      this.#lastTimerDurationMs = t.durationMs;
       this.#syncTimerInputsFromMs(t.durationMs);
     }
     this.#timerStatus.textContent =
@@ -1075,9 +1147,15 @@ export class FocusClockPopupView {
       p.status === "running" ? "Pause" : p.status === "paused" ? "Resume" : "Start";
     this.#pomoStopBtn.disabled = p.status === "idle" && p.completedFocusCycles === 0 && p.phase === "focus";
 
-    // Sync config inputs when user is not editing them
+    // Sync config inputs ONLY when persisted config changed and user has no unsaved edits
+    const pomoConfigKey = `${p.config.focusMin}|${p.config.shortBreakMin}|${p.config.longBreakMin}|${p.config.cyclesBeforeLongBreak}`;
     const cfgContainer = this.#doc.getElementById("zoar-clock-pomo-settings");
-    if (!cfgContainer?.contains(this.#doc.activeElement)) {
+    if (
+      pomoConfigKey !== this.#lastPomoConfigKey &&
+      !this.#pomoConfigDirty &&
+      !cfgContainer?.contains(this.#doc.activeElement)
+    ) {
+      this.#lastPomoConfigKey = pomoConfigKey;
       this.#pomoFocusInput.value = String(p.config.focusMin);
       this.#pomoShortInput.value = String(p.config.shortBreakMin);
       this.#pomoLongInput.value = String(p.config.longBreakMin);
