@@ -5,6 +5,8 @@ prefs = ["zoar.enabled=true"]
 
 ["browser_zoar_atlas_interactions.js"]
 
+["browser_zoar_aurora_wave.js"]
+
 ["browser_zoar_command_center.js"]
 
 ["browser_zoar_dock_radial.js"]

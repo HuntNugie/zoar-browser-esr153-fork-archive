@@ -3,6 +3,9 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 browser.jar:
+  content/browser/zoar/aurora-wave.css (content/aurora-wave.css)
+  content/browser/zoar/assets/aurora-ribbon-primary.svg (content/assets/aurora-ribbon-primary.svg)
+  content/browser/zoar/assets/aurora-ribbon-secondary.svg (content/assets/aurora-ribbon-secondary.svg)
   content/browser/zoar/chrome.css (content/chrome.css)
   content/browser/zoar/command-center.css (content/command-center.css)
   content/browser/zoar/dynamic-dock.css (content/dynamic-dock.css)

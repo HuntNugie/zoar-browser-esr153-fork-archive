@@ -7,6 +7,7 @@ import {
   canShowAtlas,
 } from "moz-src:///browser/components/zoar/ui/tab-atlas/TabAtlasController.sys.mjs";
 
+import { AuroraWaveController } from "moz-src:///browser/components/zoar/ui/chrome/AuroraWaveController.sys.mjs";
 import { OverlayCoordinator } from "moz-src:///browser/components/zoar/ui/chrome/NativeOverlay.sys.mjs";
 import { ZoarTabStrip } from "moz-src:///browser/components/zoar/ui/chrome/ZoarTabStrip.sys.mjs";
 import {
@@ -47,6 +48,7 @@ const NAV_STYLESHEETS = [
   "chrome://browser/content/zoar/radial-switcher.css",
 ];
 const ISLAND_STYLESHEETS = [
+  "chrome://browser/content/zoar/aurora-wave.css",
   "chrome://browser/content/zoar/chrome.css",
   "chrome://browser/content/zoar/flex-island.css",
   "chrome://browser/content/zoar/focus-clock.css",
@@ -77,6 +79,7 @@ export class ZoarChromeController {
   #commands;
   #overlays;
   #atlas;
+  #aurora;
   #clock;
   #commandCenter;
   #dock;
@@ -342,6 +345,9 @@ export class ZoarChromeController {
       this.#navBar.append(this.#islandSurface);
     }
 
+    this.#aurora = new AuroraWaveController(this.#window, this.#navBar);
+    this.#aurora.mount();
+
     const win = this.#window;
     const urlbar = win.gURLBar;
     const { inputField } = urlbar;
@@ -420,6 +426,8 @@ export class ZoarChromeController {
   }
 
   #unmountIsland() {
+    this.#aurora?.destroy();
+    this.#aurora = null;
     this.#clock?.destroy();
     this.#clock = null;
     this.#commandCenter?.destroy();
