@@ -755,4 +755,36 @@ add_task(async function test_focus_clock_popup_stability_native_dropdown_and_val
     () => !win.document.getElementById("zoar-clock-popup"),
     "Higher-priority native security/permission panel immediately dismisses Focus Clock popup"
   );
+
+  // Valid Dismissal 4: Unrelated #ContentSelectDropdownPopup (when focus is NOT on Focus Clock's <select>)
+  // MUST NOT be misclassified as owned even right after using Focus Clock's own Repeat <select>!
+  EventUtils.synthesizeMouseAtCenter(clockBtn, {}, win);
+  await TestUtils.waitForCondition(() => Boolean(win.document.getElementById("zoar-clock-popup")));
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-tab-alarm"),
+    {},
+    win
+  );
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-alarm-add"),
+    {},
+    win
+  );
+  const shownForOwn = waitForSelectPopupShown();
+  EventUtils.synthesizeMouseAtCenter(
+    win.document.getElementById("zoar-clock-alarm-schedule"),
+    {},
+    win
+  );
+  const ownSelectPopup = await shownForOwn;
+  const hiddenForOwn = BrowserTestUtils.waitForPopupEvent(ownSelectPopup, "hidden");
+  EventUtils.synthesizeKey("KEY_Escape", {}, win);
+  await hiddenForOwn;
+  // Move focus to a non-select control inside Focus Clock, then dispatch unrelated ContentSelectDropdownPopup
+  win.document.getElementById("zoar-clock-popup-close").focus();
+  ownSelectPopup.dispatchEvent(new win.Event("popupshowing", { bubbles: true, cancelable: true }));
+  await TestUtils.waitForCondition(
+    () => !win.document.getElementById("zoar-clock-popup"),
+    "Unrelated ContentSelectDropdownPopup is NOT misclassified as Focus Clock-owned and dismisses popup"
+  );
 });

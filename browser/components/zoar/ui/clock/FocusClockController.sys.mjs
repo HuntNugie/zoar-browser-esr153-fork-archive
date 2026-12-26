@@ -56,6 +56,7 @@ export class FocusClockController {
   #overlayCloseHandler = null;
   #ownedPopups = new Set();
   #lastInternalPointerTarget = null;
+  #lastInternalPointerAt = 0;
   #privateTickTimer = null;
   #toastEl = null;
   #toastTimer = null;
@@ -350,13 +351,22 @@ export class FocusClockController {
       popupNode.parentElement?.id === "ContentSelectDropdown";
     if (isSelectPopup) {
       const active = this.#doc.activeElement;
-      const fromActive =
-        active && root.contains(active) && active.matches?.("select");
+      if (active && root.contains(active) && active.matches?.("select")) {
+        return true;
+      }
+      // Allow pointer fallback ONLY while focus is unsettled during the exact
+      // same pointer gesture on a <select> inside this popup (never stale).
+      const focusUnsettled =
+        !active ||
+        active === this.#doc.body ||
+        active === this.#doc.documentElement;
       const fromPointer =
+        focusUnsettled &&
         this.#lastInternalPointerTarget &&
+        Date.now() - this.#lastInternalPointerAt < 250 &&
         root.contains(this.#lastInternalPointerTarget) &&
         Boolean(this.#lastInternalPointerTarget.closest?.("select"));
-      return Boolean(fromActive || fromPointer);
+      return Boolean(fromPointer);
     }
 
     if (popupNode.id === "DateTimePickerPanel") {
@@ -381,6 +391,8 @@ export class FocusClockController {
       "popuphidden",
       () => {
         this.#ownedPopups.delete(popupNode);
+        this.#lastInternalPointerTarget = null;
+        this.#lastInternalPointerAt = 0;
       },
       { once: true, signal }
     );
@@ -408,6 +420,7 @@ export class FocusClockController {
 
     this.#ownedPopups.clear();
     this.#lastInternalPointerTarget = null;
+    this.#lastInternalPointerAt = 0;
     this.#popupView = new PopupViewClass(this.#window, this.#service, {
       isPrivate: this.#isPrivate,
       onClose: opts => this.close(opts),
@@ -435,6 +448,7 @@ export class FocusClockController {
         if (this.#isNodeInsidePopupOrOwned(event.target, event)) {
           if (this.#popupView?.element?.contains(event.target)) {
             this.#lastInternalPointerTarget = event.target;
+            this.#lastInternalPointerAt = Date.now();
           }
           return;
         }
@@ -462,6 +476,10 @@ export class FocusClockController {
           return;
         }
         if (this.#isNodeInsidePopupOrOwned(target, event)) {
+          if (!target.matches?.("select")) {
+            this.#lastInternalPointerTarget = null;
+            this.#lastInternalPointerAt = 0;
+          }
           return;
         }
         this.close({ restoreFocus: false });
@@ -503,6 +521,7 @@ export class FocusClockController {
     this.#popupOpen = false;
     this.#ownedPopups.clear();
     this.#lastInternalPointerTarget = null;
+    this.#lastInternalPointerAt = 0;
     this.#popupLifetime?.abort();
     this.#popupLifetime = null;
     this.#popupView?.destroy();
