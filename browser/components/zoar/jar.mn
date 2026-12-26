@@ -55,3 +55,6 @@ browser.jar:
   content/browser/zoar/icons/workspace.svg (content/icons/workspace.svg)
   content/browser/zoar/icons/LICENSE-lucide (content/icons/LICENSE-lucide)
   content/browser/zoar/icons/LICENSE-feather (content/icons/LICENSE-feather)
+  content/browser/zoar/sounds/alarm.ogg (content/sounds/alarm.ogg)
+  content/browser/zoar/sounds/timer-complete.ogg (content/sounds/timer-complete.ogg)
+  content/browser/zoar/sounds/pomodoro-transition.ogg (content/sounds/pomodoro-transition.ogg)

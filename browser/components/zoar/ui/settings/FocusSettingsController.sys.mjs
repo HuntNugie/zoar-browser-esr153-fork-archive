@@ -10,6 +10,7 @@ import {
   getSessionRestoreState,
   isPrefLocked,
   observeZoarPreferences,
+  readBoolPref,
   resetShortcutDefaults,
   resolveNavigationState,
   restoreNativeNavigation,
@@ -911,6 +912,27 @@ export class FocusSettingsController {
     });
     rows.append(master.row);
 
+    const clockSound = this.#makeSwitchRow({
+      id: "zoar-focus-pref-clock-sound",
+      icon: "bell",
+      labelId: "zoar-settings-clock-sound-label",
+      descId: "zoar-settings-clock-sound-desc",
+      onChange: checked => {
+        const res = setBoolPrefSafe(ZOAR_PREFS.CLOCK_SOUND, checked);
+        if (!res.ok) {
+          this.#showNotice(
+            this.#refs.generalNotice,
+            "zoar-settings-err-locked",
+            "error"
+          );
+        } else {
+          this.#hideNotice(this.#refs.generalNotice);
+        }
+        this.#syncCurrentView();
+      },
+    });
+    rows.append(clockSound.row);
+
     const restartNotice = el(
       doc,
       "p",
@@ -944,6 +966,7 @@ export class FocusSettingsController {
 
     this.#refs.enabledInput = master.input;
     this.#refs.enabledNote = master.note;
+    this.#refs.clockSoundInput = clockSound.input;
     this.#refs.restartNotice = restartNotice;
     this.#refs.generalNotice = generalNotice;
     this.#refs.isPrivateWindow = isPrivate;
@@ -1992,6 +2015,15 @@ export class FocusSettingsController {
           : "zoar-settings-runtime-inactive"
       );
       this.#refs.restartNotice.hidden = !master.restartRequired;
+      if (this.#refs.clockSoundInput) {
+        this.#refs.clockSoundInput.checked = readBoolPref(
+          ZOAR_PREFS.CLOCK_SOUND,
+          true
+        );
+        this.#refs.clockSoundInput.disabled = isPrefLocked(
+          ZOAR_PREFS.CLOCK_SOUND
+        );
+      }
     }
 
     if (this.#route.category === "ai-agents" && this.#refs.mcpEnableInput) {

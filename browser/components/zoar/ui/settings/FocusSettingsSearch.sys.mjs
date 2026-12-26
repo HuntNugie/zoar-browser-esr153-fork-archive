@@ -83,6 +83,16 @@ export const FOCUS_SETTINGS_ITEMS = Object.freeze([
     fallbackDesc: "Activates Workspace Engine, Flex Island, Tab Atlas, and spatial navigation. Requires restart.",
     keywords: "general master switch enable disable zoar restart workspace engine",
   }),
+  Object.freeze({
+    id: "clock-sound",
+    category: "general",
+    controlId: "zoar-focus-pref-clock-sound",
+    titleId: "zoar-settings-clock-sound-label",
+    descId: "zoar-settings-clock-sound-desc",
+    fallbackTitle: "Focus Clock sounds",
+    fallbackDesc: "Play calm local audio cues for alarms, completed timers, and Pomodoro transitions while honoring system audio settings.",
+    keywords: "general focus clock sound audio mute alarm timer pomodoro notification",
+  }),
   // Appearance
   Object.freeze({
     id: "theme-mode",

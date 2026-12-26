@@ -6,6 +6,7 @@ MOZ_SRC_FILES += [
     "adapters/firefox/FirefoxSessionAdapter.sys.mjs",
     "adapters/firefox/FirefoxTabAdapter.sys.mjs",
     "adapters/firefox/FirefoxTabUnload.sys.mjs",
+    "clock/FocusClockAudio.sys.mjs",
     "clock/FocusClockModel.sys.mjs",
     "clock/FocusClockService.sys.mjs",
     "commands/WorkspaceCommands.sys.mjs",

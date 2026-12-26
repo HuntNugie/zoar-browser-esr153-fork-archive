@@ -84,7 +84,9 @@ export class FocusClockPopupView {
   // Header refs
   #timeEl = null;
   #dateEl = null;
+  #soundBtn = null;
   #formatBtn = null;
+  #ringingBanner = null;
   #tabButtons = new Map();
   #panels = new Map();
 
@@ -149,7 +151,9 @@ export class FocusClockPopupView {
     }
     this.#lastSnapshot = initialSnapshot;
     if (!this.#isPrivate && initialSnapshot) {
-      if (initialSnapshot.pomodoro?.status === "running") {
+      if (initialSnapshot.ringingAlarm) {
+        this.#activeMode = "alarm";
+      } else if (initialSnapshot.pomodoro?.status === "running") {
         this.#activeMode = "pomodoro";
       } else if (initialSnapshot.timer?.status === "running") {
         this.#activeMode = "timer";
@@ -185,6 +189,23 @@ export class FocusClockPopupView {
 
     const headerActions = el(doc, "div", "zoar-clock-popup-header-actions");
     if (!this.#isPrivate) {
+      const soundBtn = el(doc, "button", "zoar-clock-icon-btn zoar-clock-sound-btn", {
+        id: "zoar-clock-sound-toggle",
+        type: "button",
+        "aria-pressed": "true",
+        "aria-label": "Toggle Focus Clock notification sounds",
+      });
+      soundBtn.addEventListener(
+        "click",
+        () => {
+          const cur = this.#service.isSoundEnabled();
+          this.#service.setSoundEnabled(!cur);
+        },
+        { signal }
+      );
+      this.#soundBtn = soundBtn;
+      headerActions.append(soundBtn);
+
       const fmtBtn = el(doc, "button", "zoar-clock-icon-btn zoar-clock-fmt-btn", {
         id: "zoar-clock-format-toggle",
         type: "button",
@@ -224,6 +245,12 @@ export class FocusClockPopupView {
         "Alarms, timers, and Pomodoro sessions are unavailable in Private Browsing to keep your normal profile isolated.";
       root.append(notice);
     } else {
+      this.#ringingBanner = el(doc, "div", "zoar-clock-ringing-banner", {
+        id: "zoar-clock-ringing-banner",
+        role: "alert",
+        hidden: "",
+      });
+      root.append(this.#ringingBanner);
       this.#buildModeTabs(root, signal);
       this.#buildAlarmPanel(root, signal);
       this.#buildTimerPanel(root, signal);
@@ -869,13 +896,61 @@ export class FocusClockPopupView {
       return;
     }
 
+    if (this.#soundBtn) {
+      const enabled = snapshot.soundEnabled !== false;
+      this.#soundBtn.textContent = enabled ? "Sound" : "Muted";
+      this.#soundBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+      this.#soundBtn.setAttribute(
+        "aria-label",
+        enabled
+          ? "Focus Clock sounds on — click to mute"
+          : "Focus Clock sounds muted — click to unmute"
+      );
+      this.#soundBtn.title = enabled
+        ? "Focus Clock sounds on"
+        : "Focus Clock sounds muted";
+    }
     if (this.#formatBtn) {
       this.#formatBtn.textContent = snapshot.use24Hour ? "24h" : "12h";
     }
 
+    this.#renderRingingBanner(snapshot);
     this.#renderAlarms(snapshot);
     this.#renderTimer(snapshot);
     this.#renderPomodoro(snapshot);
+  }
+
+  #renderRingingBanner(snapshot) {
+    if (!this.#ringingBanner) {
+      return;
+    }
+    const ringing = snapshot.ringingAlarm ?? null;
+    if (!ringing) {
+      this.#ringingBanner.hidden = true;
+      this.#ringingBanner.replaceChildren();
+      return;
+    }
+    const doc = this.#doc;
+    this.#ringingBanner.hidden = false;
+    this.#ringingBanner.replaceChildren();
+
+    const copy = el(doc, "div", "zoar-clock-ringing-copy");
+    const title = el(doc, "strong", "zoar-clock-ringing-title");
+    title.textContent = ringing.title || "Alarm ringing";
+    const meta = el(doc, "span", "zoar-clock-ringing-meta");
+    meta.textContent = ringing.body || "Ringing now";
+    copy.append(title, meta);
+
+    const stopBtn = el(doc, "button", "zoar-clock-btn zoar-clock-btn-primary zoar-clock-btn-sm", {
+      id: "zoar-clock-alarm-stop",
+      type: "button",
+    });
+    stopBtn.textContent = "Stop alarm";
+    stopBtn.addEventListener("click", () => {
+      this.#service.stopRingingAlarm(ringing.eventKey);
+    });
+
+    this.#ringingBanner.append(copy, stopBtn);
   }
 
   #renderAlarms(snapshot) {

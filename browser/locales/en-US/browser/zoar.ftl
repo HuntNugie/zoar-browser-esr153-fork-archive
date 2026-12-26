@@ -521,4 +521,7 @@ zoar-agents-action-tool-tab-list = Tool: tab_list
 zoar-agents-action-tool-tab-get = Tool: tab_get
 zoar-agents-action-ipc-rejected = Request rejected
 
+zoar-settings-clock-sound-label = Focus Clock sounds
+zoar-settings-clock-sound-desc = Play calm local audio cues for alarms, completed timers, and Pomodoro transitions while honoring system audio settings.
+
 

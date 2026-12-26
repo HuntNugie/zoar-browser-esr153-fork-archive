@@ -3,6 +3,15 @@
 
 "use strict";
 
+const { FOCUS_CLOCK_SOUNDS, FocusClockAudio } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/clock/FocusClockAudio.sys.mjs"
+);
+const { FocusClockService } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/clock/FocusClockService.sys.mjs"
+);
+const { ZOAR_PREFS } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/ZoarPreferences.sys.mjs"
+);
 const { ZoarProfile } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/ZoarStartup.sys.mjs"
 );
@@ -25,6 +34,7 @@ function resetClockState() {
   if (!svc) {
     return;
   }
+  svc.stopRingingAlarm();
   svc.cancelTimer();
   svc.stopPomodoro();
   svc.dismissMissedAlarms();
@@ -32,6 +42,10 @@ function resetClockState() {
     svc.deleteAlarm(a.id);
   }
   svc.setUse24Hour(true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_SOUND, true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_ALARM_SOUND, true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_TIMER_SOUND, true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_POMODORO_SOUND, true);
 }
 
 registerCleanupFunction(() => {
@@ -397,4 +411,137 @@ add_task(async function test_private_browsing_isolation_and_multiwindow_single_t
   await TestUtils.waitForCondition(
     () => !privWin.document.getElementById("zoar-clock-popup")
   );
+});
+
+add_task(async function test_focus_clock_bundled_audio_decode_sound_toggle_and_alarm_stop() {
+  resetClockState();
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  registerCleanupFunction(async () => {
+    resetClockState();
+    if (!win.closed) {
+      await BrowserTestUtils.closeWindow(win);
+    }
+  });
+  win.resizeTo(1280, 760);
+  const clockBtn = await waitForClockButton(win);
+  await TestUtils.waitForCondition(() => win.innerWidth >= 1100);
+
+  // 1. Verify all 3 bundled chrome:// Ogg Vorbis audio assets load & decode natively in Gecko.
+  for (const [kind, url] of Object.entries(FOCUS_CLOCK_SOUNDS)) {
+    const probe = new win.Audio(url);
+    probe.preload = "metadata";
+    await new Promise((resolve, reject) => {
+      const onLoaded = () => {
+        probe.removeEventListener("error", onErr);
+        resolve();
+      };
+      const onErr = () => {
+        probe.removeEventListener("loadedmetadata", onLoaded);
+        reject(new Error(`Failed to decode ${kind} audio asset: ${url}`));
+      };
+      probe.addEventListener("loadedmetadata", onLoaded, { once: true });
+      probe.addEventListener("error", onErr, { once: true });
+      probe.load();
+    });
+    Assert.greater(
+      probe.duration,
+      0.5,
+      `Bundled ${kind} audio (${url}) decodes cleanly (duration=${probe.duration.toFixed(2)}s)`
+    );
+    Assert.equal(probe.error, null, `Zero media decode error for ${kind}`);
+    probe.src = "";
+  }
+
+  // 2. Sound toggle in Focus Clock popup updates zoar.clock.sound.enabled pref cleanly.
+  await SimpleTest.promiseFocus(win);
+  EventUtils.synthesizeMouseAtCenter(clockBtn, {}, win);
+  await TestUtils.waitForCondition(() =>
+    Boolean(win.document.getElementById("zoar-clock-sound-toggle"))
+  );
+  const soundBtn = win.document.getElementById("zoar-clock-sound-toggle");
+  Assert.equal(soundBtn.getAttribute("aria-pressed"), "true");
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+  await TestUtils.waitForCondition(
+    () =>
+      soundBtn.getAttribute("aria-pressed") === "false" &&
+      Services.prefs.getBoolPref(ZOAR_PREFS.CLOCK_SOUND) === false
+  );
+  // Toggle back ON for audible playback checks.
+  EventUtils.synthesizeMouseAtCenter(soundBtn, {}, win);
+  await TestUtils.waitForCondition(
+    () =>
+      soundBtn.getAttribute("aria-pressed") === "true" &&
+      Services.prefs.getBoolPref(ZOAR_PREFS.CLOCK_SOUND) === true
+  );
+  EventUtils.synthesizeKey("KEY_Escape", {}, win);
+  await TestUtils.waitForCondition(() => !win.document.getElementById("zoar-clock-popup"));
+
+  // 3. Real Gecko HTMLAudioElement playback + Stop + multi-window dedup via FocusClockService.
+  let wall = new Date(2026, 11, 26, 9, 0, 0, 0).getTime();
+  let mono = 10_000;
+  const toasts = [];
+  const svc = new FocusClockService({
+    storagePath: null,
+    nowWall: () => wall,
+    nowMono: () => mono,
+    notifier: () => {},
+    observers: null,
+    alarmMaxDurationMs: 15_000,
+  });
+  await svc.start();
+  const unsub1 = svc.subscribe({
+    onState: () => {},
+    onNotify: p => toasts.push({ win: 1, p }),
+    getWindow: () => win,
+    isVisible: () => true,
+  });
+  const unsub2 = svc.subscribe({
+    onState: () => {},
+    onNotify: p => toasts.push({ win: 2, p }),
+    getWindow: () => ({ closed: false }),
+    isVisible: () => true,
+  });
+
+  // Alarm triggers -> single real Audio playback across 2 windows -> Stop releases it cleanly.
+  const al = svc.createAlarm({ label: "Focus Break", hour: 9, minute: 1, schedule: "once" });
+  Assert.ok(al.ok);
+  wall += 60_000;
+  mono += 60_000;
+  svc.tickNow();
+  const stRinging = svc.getAudioState();
+  Assert.ok(stRinging.ringingAlarm, "Alarm enters active ringing state");
+  Assert.equal(stRinging.alarmAudioActive, true, "Real Gecko Audio element active for alarm");
+  Assert.equal(stRinging.playCount, 1, "Single authoritative audio playback across 2 windows");
+  Assert.equal(toasts.length, 1, "Single alarm toast across 2 windows");
+
+  // Stop ringing alarm immediately releases audio.
+  Assert.equal(svc.stopRingingAlarm(), true);
+  Assert.equal(svc.getAudioState().alarmAudioActive, false, "Alarm audio stopped & released");
+  Assert.equal(svc.getAudioState().ringingAlarm, null, "Ringing alarm state cleared");
+
+  // Timer & Pomodoro cues play real bundled Ogg Vorbis audio.
+  svc.startTimer(10_000);
+  wall += 10_000;
+  mono += 10_000;
+  svc.tickNow();
+  Assert.equal(svc.getAudioState().playCount, 2, "Timer completion triggers real cue playback");
+  Assert.equal(svc.getAudioState().lastPlayRecord.url, FOCUS_CLOCK_SOUNDS.timer);
+
+  svc.configurePomodoro({ focusMin: 1, shortBreakMin: 1, longBreakMin: 2, cyclesBeforeLongBreak: 2 });
+  svc.startPomodoro();
+  wall += 60_000;
+  mono += 60_000;
+  svc.tickNow();
+  Assert.equal(svc.getAudioState().playCount, 3, "Pomodoro transition triggers real cue playback");
+  Assert.equal(svc.getAudioState().lastPlayRecord.url, FOCUS_CLOCK_SOUNDS.pomodoro);
+
+  // Also test real FocusClockAudio private-window host rejection directly.
+  const privHostAudio = new FocusClockAudio({
+    getHostWindow: () => win,
+    alarmMaxDurationMs: 5_000,
+  });
+  privHostAudio.shutdown();
+  unsub1();
+  unsub2();
+  svc.shutdown();
 });

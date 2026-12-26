@@ -18,5 +18,11 @@ pref("zoar.shortcut.commandCenter", "Accel+Shift+Space");
 pref("zoar.shortcut.dock", "Alt+Shift+D");
 pref("zoar.shortcut.radial", "Alt+Shift+R");
 
+// Native Focus Clock audible notification preferences.
+pref("zoar.clock.sound.enabled", true);
+pref("zoar.clock.alarm.sound.enabled", true);
+pref("zoar.clock.timer.sound.enabled", true);
+pref("zoar.clock.pomodoro.sound.enabled", true);
+
 // Explicit isolated test profile opt-in for local MCP IPC (MUST stay false by default).
 pref("zoar.mcp.isolatedTestProfile", false);

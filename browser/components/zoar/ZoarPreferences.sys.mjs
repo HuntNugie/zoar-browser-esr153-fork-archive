@@ -16,6 +16,10 @@ export const ZOAR_PREFS = Object.freeze({
   SHORTCUT_COMMAND_CENTER: "zoar.shortcut.commandCenter",
   SHORTCUT_DOCK: "zoar.shortcut.dock",
   SHORTCUT_RADIAL: "zoar.shortcut.radial",
+  CLOCK_SOUND: "zoar.clock.sound.enabled",
+  CLOCK_ALARM_SOUND: "zoar.clock.alarm.sound.enabled",
+  CLOCK_TIMER_SOUND: "zoar.clock.timer.sound.enabled",
+  CLOCK_POMODORO_SOUND: "zoar.clock.pomodoro.sound.enabled",
 });
 
 export const NATIVE_SESSION_PREFS = Object.freeze({

@@ -23,11 +23,19 @@
 
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
+  FocusClockAudio,
+  ALARM_MAX_DURATION_MS,
+} from "moz-src:///browser/components/zoar/clock/FocusClockAudio.sys.mjs";
+import {
   FocusClockModel,
   formatAlarmTime,
   msUntilNextMinute,
   msUntilNextSecond,
 } from "moz-src:///browser/components/zoar/clock/FocusClockModel.sys.mjs";
+import {
+  ZOAR_PREFS,
+  setBoolPrefSafe,
+} from "moz-src:///browser/components/zoar/ZoarPreferences.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -43,6 +51,7 @@ const OBSERVER_TOPICS = [
   "wake_notification",
   "default-timezone-changed",
 ];
+const CLOCK_PREF_BRANCH = "zoar.clock.";
 
 function safeDefaultStoragePath() {
   try {
@@ -60,6 +69,9 @@ export class FocusClockService {
   #nowMono;
   #notifier;
   #observers;
+  #prefs;
+  #audio;
+  #prefObserver = null;
   #subscribers = new Map(); // id -> { onState, onNotify, getWindow, isVisible, isPopupOpen }
   #subSeq = 0;
   #deliveredKeys = new Set();
@@ -78,6 +90,9 @@ export class FocusClockService {
     nowMono = () => ChromeUtils.now(),
     notifier = null,
     observers = Services.obs,
+    prefs = Services.prefs,
+    audioPlayer = null,
+    alarmMaxDurationMs = ALARM_MAX_DURATION_MS,
   } = {}) {
     this.#nowWall = nowWall;
     this.#nowMono = nowMono;
@@ -85,7 +100,20 @@ export class FocusClockService {
       storagePath === undefined ? safeDefaultStoragePath() : storagePath;
     this.#notifier = notifier;
     this.#observers = observers;
+    this.#prefs = prefs;
     this.#model = new FocusClockModel({ nowWall, nowMono });
+    this.#audio =
+      audioPlayer ??
+      new FocusClockAudio({
+        prefs,
+        alarmMaxDurationMs,
+        getHostWindow: () => this.#selectSingleNotificationTarget()?.getWindow() ?? null,
+        onRingingChanged: () => {
+          if (!this.#shutdown) {
+            this.#emitState();
+          }
+        },
+      });
   }
 
   get readyPromise() {
@@ -111,6 +139,20 @@ export class FocusClockService {
       } catch {
         // Ignore in minimal test harnesses.
       }
+    }
+    try {
+      this.#prefObserver = {
+        observe: () => {
+          if (this.#shutdown) {
+            return;
+          }
+          this.#audio.syncSoundPreferences?.();
+          this.#emitState();
+        },
+      };
+      this.#prefs?.addObserver(CLOCK_PREF_BRANCH, this.#prefObserver);
+    } catch {
+      this.#prefObserver = null;
     }
     this.#readyPromise = this.#loadFromDisk().finally(() => {
       if (!this.#shutdown) {
@@ -366,6 +408,15 @@ export class FocusClockService {
 
       const payload = this.#formatNotification(ev);
 
+      // 0. Authoritative single-instance audio playback (zero multi-window duplicates).
+      if (ev.kind === "alarm") {
+        this.#audio.playAlarm(payload);
+      } else if (ev.kind === "timer") {
+        this.#audio.playCue("timer", payload.eventKey);
+      } else if (ev.kind === "pomodoro") {
+        this.#audio.playCue("pomodoro", payload.eventKey);
+      }
+
       // 1. Custom test hook or native OS AlertsService (deduplicated by alert name).
       if (this.#notifier) {
         try {
@@ -378,13 +429,26 @@ export class FocusClockService {
           const alerts = Cc["@mozilla.org/alerts-service;1"]?.getService(
             Ci.nsIAlertsService
           );
+          const isAlarm = ev.kind === "alarm";
+          const alertObserver = isAlarm
+            ? {
+                observe: (_subject, topic) => {
+                  if (
+                    topic === "alertclickcallback" ||
+                    topic === "alertfinished"
+                  ) {
+                    this.stopRingingAlarm(payload.eventKey);
+                  }
+                },
+              }
+            : null;
           alerts?.showAlertNotification(
             "chrome://branding/content/zoar-hidden-path-color.svg",
             payload.title,
             payload.body,
-            false,
+            isAlarm,
             "",
-            null,
+            alertObserver,
             `zoar-focus-clock-${payload.eventKey}`
           );
         } catch {
@@ -476,7 +540,43 @@ export class FocusClockService {
   // -------------------------------------------------------------------------
 
   getSnapshot() {
-    return this.#model.getSnapshot();
+    const base = this.#model.getSnapshot();
+    const audioState = this.#audio.getState?.() ?? {
+      soundEnabled: true,
+      ringingAlarm: null,
+    };
+    return Object.freeze({
+      ...base,
+      soundEnabled: Boolean(audioState.soundEnabled),
+      ringingAlarm: audioState.ringingAlarm ?? null,
+    });
+  }
+
+  isSoundEnabled(kind = null) {
+    return this.#audio.isSoundEnabled?.(kind) ?? true;
+  }
+
+  setSoundEnabled(enabled) {
+    const res = setBoolPrefSafe(
+      ZOAR_PREFS.CLOCK_SOUND,
+      Boolean(enabled),
+      this.#prefs
+    );
+    this.#audio.syncSoundPreferences?.();
+    this.#emitState();
+    return res;
+  }
+
+  stopRingingAlarm(eventKey = null) {
+    const stopped = this.#audio.stopAlarm?.(eventKey) ?? false;
+    if (stopped) {
+      this.#emitState();
+    }
+    return stopped;
+  }
+
+  getAudioState() {
+    return this.#audio.getState?.() ?? null;
   }
 
   setUse24Hour(flag) {
@@ -509,6 +609,12 @@ export class FocusClockService {
   toggleAlarm(id, enabled) {
     const res = this.#model.toggleAlarm(id, enabled);
     if (res.ok) {
+      if (
+        !res.alarm.enabled &&
+        this.#audio.ringingAlarm?.alarmId === id
+      ) {
+        this.#audio.stopAlarm();
+      }
       this.#markDirty();
       this.#reschedule();
       this.#emitState();
@@ -519,6 +625,9 @@ export class FocusClockService {
   deleteAlarm(id) {
     const res = this.#model.deleteAlarm(id);
     if (res.ok) {
+      if (this.#audio.ringingAlarm?.alarmId === id) {
+        this.#audio.stopAlarm();
+      }
       this.#markDirty();
       this.#reschedule();
       this.#emitState();
@@ -652,6 +761,15 @@ export class FocusClockService {
         // Ignore.
       }
     }
+    if (this.#prefObserver) {
+      try {
+        this.#prefs?.removeObserver(CLOCK_PREF_BRANCH, this.#prefObserver);
+      } catch {
+        // Ignore.
+      }
+      this.#prefObserver = null;
+    }
+    this.#audio.shutdown?.();
     this.#subscribers.clear();
     void this.flushPersistence();
   }

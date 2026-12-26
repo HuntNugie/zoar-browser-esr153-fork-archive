@@ -20,6 +20,7 @@
  */
 
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { ALARM_MAX_DURATION_MS } from "moz-src:///browser/components/zoar/clock/FocusClockAudio.sys.mjs";
 import {
   formatLocalClockTime,
   formatLocalDateLine,
@@ -55,6 +56,7 @@ export class FocusClockController {
   #privateTickTimer = null;
   #toastEl = null;
   #toastTimer = null;
+  #toastAlarmEventKey = null;
   #lastCountdownVisible = false;
   #destroyed = false;
 
@@ -268,6 +270,16 @@ export class FocusClockController {
       this.#button.setAttribute("aria-label", `Focus Clock, ${snap.clockText}`);
     }
 
+    const ringing = snap.ringingAlarm ?? null;
+    if (ringing) {
+      this.#button.setAttribute("data-alarm-ringing", "true");
+    } else {
+      this.#button.removeAttribute("data-alarm-ringing");
+      if (this.#toastAlarmEventKey) {
+        this.#clearToast();
+      }
+    }
+
     if (showCd !== this.#lastCountdownVisible) {
       this.#lastCountdownVisible = showCd;
       syncFlexIslandCentering(this.#window, this.#navBar);
@@ -386,13 +398,17 @@ export class FocusClockController {
       return;
     }
     this.#clearToast();
+    const isAlarm = payload.kind === "alarm";
     const doc = this.#doc;
     const toast = doc.createElementNS(HTML_NS, "div");
     toast.id = "zoar-clock-toast";
-    toast.className = "zoar-clock-toast";
+    toast.className = isAlarm
+      ? "zoar-clock-toast zoar-clock-toast-alarm"
+      : "zoar-clock-toast";
     toast.setAttribute("data-zoar-clock-toast", "");
-    toast.setAttribute("role", "status");
-    toast.setAttribute("aria-live", "polite");
+    toast.setAttribute("data-kind", payload.kind || "info");
+    toast.setAttribute("role", isAlarm ? "alert" : "status");
+    toast.setAttribute("aria-live", isAlarm ? "assertive" : "polite");
 
     const textWrap = doc.createElementNS(HTML_NS, "div");
     textWrap.className = "zoar-clock-toast-copy";
@@ -404,21 +420,50 @@ export class FocusClockController {
     bodyEl.textContent = payload.body;
     textWrap.append(titleEl, bodyEl);
 
+    const actions = doc.createElementNS(HTML_NS, "div");
+    actions.className = "zoar-clock-toast-actions";
+
+    const stopAndDismiss = () => {
+      if (isAlarm) {
+        this.#service?.stopRingingAlarm(payload.eventKey);
+      }
+      this.#clearToast();
+    };
+
+    if (isAlarm) {
+      const stopBtn = doc.createElementNS(HTML_NS, "button");
+      stopBtn.type = "button";
+      stopBtn.id = "zoar-clock-toast-stop";
+      stopBtn.className = "zoar-clock-btn zoar-clock-btn-primary zoar-clock-btn-sm zoar-clock-toast-stop";
+      stopBtn.textContent = "Stop";
+      stopBtn.setAttribute("aria-label", "Stop alarm sound");
+      stopBtn.addEventListener("click", stopAndDismiss);
+      actions.append(stopBtn);
+      this.#toastAlarmEventKey = payload.eventKey || "__alarm__";
+    }
+
     const dismiss = doc.createElementNS(HTML_NS, "button");
     dismiss.type = "button";
     dismiss.className = "zoar-clock-toast-dismiss";
-    dismiss.setAttribute("aria-label", "Dismiss notification");
+    dismiss.setAttribute(
+      "aria-label",
+      isAlarm ? "Stop and dismiss alarm" : "Dismiss notification"
+    );
     dismiss.textContent = "×";
-    dismiss.addEventListener("click", () => this.#clearToast());
+    dismiss.addEventListener("click", stopAndDismiss);
+    actions.append(dismiss);
 
-    toast.append(textWrap, dismiss);
+    toast.append(textWrap, actions);
     const host = doc.getElementById("browser") || doc.documentElement;
     host.append(toast);
     this.#toastEl = toast;
 
-    this.#toastTimer = setTimeout(() => {
-      this.#clearToast();
-    }, TOAST_AUTO_DISMISS_MS);
+    this.#toastTimer = setTimeout(
+      () => {
+        this.#clearToast();
+      },
+      isAlarm ? ALARM_MAX_DURATION_MS : TOAST_AUTO_DISMISS_MS
+    );
   }
 
   #clearToast() {
@@ -426,6 +471,7 @@ export class FocusClockController {
       clearTimeout(this.#toastTimer);
       this.#toastTimer = null;
     }
+    this.#toastAlarmEventKey = null;
     this.#toastEl?.remove();
     this.#toastEl = null;
   }

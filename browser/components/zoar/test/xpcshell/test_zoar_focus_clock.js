@@ -18,6 +18,13 @@
  */
 
 const {
+  ALARM_MAX_DURATION_MS,
+  FOCUS_CLOCK_SOUNDS,
+  FocusClockAudio,
+} = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/clock/FocusClockAudio.sys.mjs"
+);
+const {
   DEFAULT_POMODORO_CONFIG,
   FocusClockModel,
   MAX_ALARMS,
@@ -29,6 +36,9 @@ const {
 );
 const { FocusClockService } = ChromeUtils.importESModule(
   "moz-src:///browser/components/zoar/clock/FocusClockService.sys.mjs"
+);
+const { ZOAR_PREFS } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/zoar/ZoarPreferences.sys.mjs"
 );
 
 function makeClocks(initialWallMs, initialMonoMs = 10_000) {
@@ -356,4 +366,172 @@ add_task(async function test_service_persistence_restart_and_single_window_dedup
   svc2.shutdown();
 
   await IOUtils.remove(tmpDir, { recursive: true, ignoreAbsent: true });
+});
+
+add_task(async function test_audible_alarm_timer_pomodoro_prefs_stop_and_multiwindow_dedup() {
+  const clocks = makeClocks(new Date(2026, 11, 26, 16, 0, 0, 0).getTime());
+  const createdAudios = [];
+
+  function makeFakeAudio(url, { loop = false } = {}) {
+    const rec = {
+      url,
+      src: url,
+      loop,
+      volume: 1.0,
+      preload: "",
+      currentTime: 0,
+      paused: true,
+      playCalls: 0,
+      pauseCalls: 0,
+      loadCalls: 0,
+      listeners: new Map(),
+      addEventListener(type, fn) {
+        this.listeners.set(type, fn);
+      },
+      play() {
+        this.playCalls += 1;
+        this.paused = false;
+        return Promise.resolve();
+      },
+      pause() {
+        this.pauseCalls += 1;
+        this.paused = true;
+      },
+      load() {
+        this.loadCalls += 1;
+      },
+    };
+    createdAudios.push(rec);
+    return rec;
+  }
+
+  let ringingUpdates = [];
+  const audio = new FocusClockAudio({
+    createAudio: makeFakeAudio,
+    alarmMaxDurationMs: 1_200,
+    onRingingChanged: r => ringingUpdates.push(r),
+  });
+  const svc = new FocusClockService({
+    storagePath: null,
+    nowWall: clocks.nowWall,
+    nowMono: clocks.nowMono,
+    notifier: () => {},
+    observers: null,
+    audioPlayer: audio,
+  });
+  await svc.start();
+
+  // Ensure default sound preferences are enabled.
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_SOUND, true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_ALARM_SOUND, true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_TIMER_SOUND, true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_POMODORO_SOUND, true);
+
+  // Subscribe TWO normal windows to verify single-instance audio deduplication.
+  const win1Toasts = [];
+  const win2Toasts = [];
+  const u1 = svc.subscribe({
+    onState: () => {},
+    onNotify: p => win1Toasts.push(p),
+    getWindow: () => ({ id: "w1", closed: false }),
+    isVisible: () => true,
+  });
+  const u2 = svc.subscribe({
+    onState: () => {},
+    onNotify: p => win2Toasts.push(p),
+    getWindow: () => ({ id: "w2", closed: false }),
+    isVisible: () => true,
+  });
+
+  // 1. Alarm fires -> loops alarm.ogg ONCE across 2 windows, stops cleanly on stopRingingAlarm().
+  const al = svc.createAlarm({ label: "Stretch", hour: 16, minute: 1, schedule: "once" });
+  Assert.ok(al.ok);
+  clocks.advance(60_000);
+  svc.tickNow();
+  svc.tickNow(); // Re-ticking MUST NOT duplicate sound.
+
+  Assert.equal(createdAudios.length, 1, "Alarm plays exactly once across 2 windows");
+  Assert.equal(createdAudios[0].url, FOCUS_CLOCK_SOUNDS.alarm);
+  Assert.equal(createdAudios[0].loop, true, "Alarm repeats until stopped or bounded timeout");
+  Assert.equal(createdAudios[0].paused, false, "Alarm audio is actively playing");
+  Assert.equal(win1Toasts.length + win2Toasts.length, 1, "Single alarm toast across 2 windows");
+  Assert.ok(svc.getSnapshot().ringingAlarm, "Snapshot exposes active ringingAlarm");
+  Assert.equal(svc.getSnapshot().ringingAlarm.alarmId, al.alarm.id);
+
+  // Stop ringing alarm -> pauses & releases stream immediately.
+  Assert.equal(svc.stopRingingAlarm(), true);
+  Assert.equal(createdAudios[0].paused, true, "Stopping alarm pauses playback immediately");
+  Assert.equal(createdAudios[0].src, "", "Stopping alarm releases media src");
+  Assert.equal(svc.getSnapshot().ringingAlarm, null, "ringingAlarm cleared after Stop");
+
+  // 2. Timer completion -> plays one-shot timer-complete.ogg (non-looping).
+  svc.startTimer(15_000);
+  clocks.advance(15_000);
+  svc.tickNow();
+  Assert.equal(createdAudios.length, 2);
+  Assert.equal(createdAudios[1].url, FOCUS_CLOCK_SOUNDS.timer);
+  Assert.equal(createdAudios[1].loop, false, "Timer completion is a short one-shot cue");
+
+  // 3. Pomodoro transition -> plays one-shot pomodoro-transition.ogg (non-looping).
+  svc.configurePomodoro({ focusMin: 1, shortBreakMin: 1, longBreakMin: 2, cyclesBeforeLongBreak: 2 });
+  svc.startPomodoro();
+  clocks.advance(60_000);
+  svc.tickNow();
+  Assert.equal(createdAudios.length, 3);
+  Assert.equal(createdAudios[2].url, FOCUS_CLOCK_SOUNDS.pomodoro);
+  Assert.equal(createdAudios[2].loop, false, "Pomodoro transition is a short one-shot cue");
+
+  // 4. Disabling sound preference prevents playback completely.
+  svc.setSoundEnabled(false);
+  Assert.equal(svc.getSnapshot().soundEnabled, false);
+  svc.startTimer(10_000);
+  clocks.advance(10_000);
+  svc.tickNow();
+  Assert.equal(createdAudios.length, 3, "Zero audio created when zoar.clock.sound.enabled is false");
+
+  // 5. Re-enable master sound, disable only alarm sound -> alarm stays silent while timer plays.
+  svc.setSoundEnabled(true);
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_ALARM_SOUND, false);
+  const alSilent = svc.createAlarm({ label: "Muted", hour: 16, minute: 3, schedule: "once" });
+  Assert.ok(alSilent.ok);
+  clocks.advance(60_000);
+  svc.tickNow();
+  Assert.equal(createdAudios.length, 3, "Per-mode alarm sound pref disables alarm audio");
+  svc.stopRingingAlarm();
+
+  // 6. Re-enable alarm sound -> muting master sound mid-ring immediately stops audio!
+  Services.prefs.setBoolPref(ZOAR_PREFS.CLOCK_ALARM_SOUND, true);
+  const alMidMute = svc.createAlarm({ label: "MuteMid", hour: 16, minute: 4, schedule: "once" });
+  Assert.ok(alMidMute.ok);
+  clocks.advance(60_000);
+  svc.tickNow();
+  Assert.equal(createdAudios.length, 4);
+  Assert.equal(createdAudios[3].paused, false);
+  svc.setSoundEnabled(false);
+  Assert.equal(createdAudios[3].paused, true, "Muting mid-alarm halts playback immediately");
+  svc.stopRingingAlarm();
+
+  // 7. Bounded alarm auto-stop timeout (1200ms in this unit test; 60s default).
+  Assert.equal(ALARM_MAX_DURATION_MS, 60_000);
+  svc.setSoundEnabled(true);
+  const alBounded = svc.createAlarm({ label: "Bounded", hour: 16, minute: 5, schedule: "once" });
+  Assert.ok(alBounded.ok);
+  clocks.advance(60_000);
+  svc.tickNow();
+  Assert.equal(createdAudios.length, 5);
+  Assert.equal(createdAudios[4].paused, false);
+  await new Promise(resolve => {
+    const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    setTimeout(resolve, 1_450);
+  });
+  Assert.equal(createdAudios[4].paused, true, "Bounded alarm duration auto-stops unattended alarm");
+  Assert.equal(svc.getSnapshot().ringingAlarm, null);
+
+  u1();
+  u2();
+  svc.shutdown();
+  Services.prefs.clearUserPref(ZOAR_PREFS.CLOCK_SOUND);
+  Services.prefs.clearUserPref(ZOAR_PREFS.CLOCK_ALARM_SOUND);
+  Services.prefs.clearUserPref(ZOAR_PREFS.CLOCK_TIMER_SOUND);
+  Services.prefs.clearUserPref(ZOAR_PREFS.CLOCK_POMODORO_SOUND);
 });

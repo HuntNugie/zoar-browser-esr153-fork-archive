@@ -38,7 +38,8 @@
   }
 
   &:active,
-  &[aria-expanded="true"] {
+  &[aria-expanded="true"],
+  &[data-alarm-ringing="true"] {
     background: #bfa7f738;
     color: var(--zoar-color-primary, #bfa7f7);
   }
@@ -193,8 +194,46 @@
   }
 }
 
-.zoar-clock-fmt-btn {
+.zoar-clock-fmt-btn,
+.zoar-clock-sound-btn {
   font-size: 11px;
+}
+
+.zoar-clock-sound-btn[aria-pressed="false"] {
+  color: var(--zoar-atlas-muted);
+}
+
+.zoar-clock-ringing-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--zoar-color-primary, #bfa7f7) 18%, var(--zoar-atlas-card));
+  border: 1px solid color-mix(in srgb, var(--zoar-color-accent, #7e52e0) 52%, transparent);
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.zoar-clock-ringing-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.zoar-clock-ringing-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--zoar-atlas-ink);
+}
+
+.zoar-clock-ringing-meta {
+  font-size: 11px;
+  color: var(--zoar-atlas-muted);
 }
 
 .zoar-clock-private-notice {
@@ -658,6 +697,17 @@
 .zoar-clock-toast-body {
   font-size: 12px;
   color: var(--zoar-atlas-muted);
+}
+
+.zoar-clock-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.zoar-clock-toast-alarm {
+  border: 1px solid color-mix(in srgb, var(--zoar-color-accent, #7e52e0) 50%, transparent);
 }
 
 .zoar-clock-toast-dismiss {
